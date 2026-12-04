@@ -1,6 +1,6 @@
 {
   "name": "dsh-channel-qq",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "QQ channel plugin for DeepSeek Harness (OneBot v11 / NapCat): tools, memory, proactive events, admin panel.",
   "type": "module",
   "main": "build/lib/index.js",
@@ -14,6 +14,7 @@
     "#lib/*": "./build/lib/*"
   },
   "scripts": {
+    "prepare": "npm run build",
     "build": "npm run build:admin && tsc -p tsconfig.json",
     "build:admin": "node scripts/build-admin-html.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",

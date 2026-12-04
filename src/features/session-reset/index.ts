@@ -14,13 +14,13 @@
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
 import { atomicWriteFile } from '../../adapters/fs-store/atomic.js'
-import { OverflowStreak, looksLikeOverflow, sessionExpired, shouldResetSession } from '../../core/session-reset.js'
+import { OverflowStreak, looksLikeOverflow, looksLikeQuotaExhaustion, QuotaBloodletting, sessionExpired, shouldResetSession } from '../../core/session-reset.js'
 import { formatLocalStamp } from '../../core/schedule/stamp.js'
 import { encodeSegment, sessionDir } from '../../paths.js'
 import type { SessionSize } from '../../adapters/dsh-host/session-size.js'
 import type { ConversationRegistry } from '../../app/conversation/registry.js'
 import type { SessionResetConfig } from '../../config/sections/session-reset.js'
-import type { SubHost, SubPlugin } from '../plugin-kit.js'
+import type { GatewayErrorBus, SubHost, SubPlugin } from '../plugin-kit.js'
 
 /** 默认续接种子。 */
 const DEFAULT_SEED = [
@@ -113,6 +113,80 @@ async function recordSize(host: SubHost, room: string, size: SessionSize): Promi
 `)
   } catch (error) {
     host.log(`session-reset: 写体积曲线失败：${(error as Error).message}`)
+  }
+}
+
+/** 管理员 `/换血` 指令的执行体（含等待回合收尾）。 */
+async function manualReset(host: SubHost, room: string, reason: string): Promise<{ ok: boolean; note: string }> {
+  const registry = host.get('inbound')?.registry
+  if (registry === undefined) return { ok: false, note: '会话注册表还没就绪' }
+  const record = registry.get(room)
+  if (record !== undefined && record.tracker.running()) return { ok: false, note: '有回合在跑，稍后再试' }
+  const probe = host.bridge.sessionSize?.()
+  const measured = probe === undefined ? null : await probe.measure(`qq-${room}`).catch(() => null)
+  const size: SessionSize = measured ?? { tokens: 0, contextWindow: null, provider: 'unknown', model: 'unknown' }
+  try {
+    await resetRoom(host, registry, room, size, host.config.sessionReset as SessionResetConfig)
+    host.log(`session-reset: 手动换血 ${room}（${reason}）`)
+    return { ok: true, note: '历史已备份，下一句开始是新会话' }
+  } catch (error) {
+    return { ok: false, note: (error as Error).message }
+  }
+}
+
+/** 网关错误订阅：context 类走原 streak，额度类走方案 A 状态机。 */
+function subscribeGatewayErrors(
+  host: SubHost,
+  bus: GatewayErrorBus,
+  streak: OverflowStreak,
+  quota: QuotaBloodletting,
+): void {
+  host.log('session-reset: 已订阅网关错误（连续 2 次同类 400 会主动换血；连续 6 次额度类自动放血一次）')
+  bus.handler = (room, detail) => {
+    if (looksLikeQuotaExhaustion(detail)) {
+      handleQuotaExhaustion(host, quota, room, detail)
+      return
+    }
+    if (!looksLikeOverflow(detail)) return
+    if (!streak.hit(room, Date.now())) return
+    host.log(`session-reset: ${room} 连续上下文类错误，安排换血`)
+    setTimeout(() => { void forceReset(host, room, streak) }, 5_000).unref?.()
+  }
+}
+
+/** 额度类错误自动处置（方案 A）：counting→bloodlet→verifying→escalate。 */
+function handleQuotaExhaustion(host: SubHost, quota: QuotaBloodletting, room: string, detail: string): void {
+  if ((host.config.sessionReset as SessionResetConfig).quotaBloodletting !== true) {
+    quota.reset(room)
+    return
+  }
+  const decision = quota.hit(room, Date.now())
+  if (decision.action === 'none') return
+  if (decision.action === 'bloodlet') {
+    host.log(`session-reset: ${room} 连续额度类失败（429/quota），自动换血一次（方案 A；备份见 backups/）`)
+    void notifyOwner(host, `${room} 连续 6 次额度类失败（429/quota），已自动换血。`
+      + `若换血后仍失败会再报——那时就是供应商真没额度了，需要充值或切换。`)
+    setTimeout(() => {
+      void forceReset(host, room, new OverflowStreak()).then(() => quota.bloodletDone(room, Date.now()))
+    }, 5_000).unref?.()
+    return
+  }
+  host.log(`session-reset: ${room} 换血后仍持续额度类失败——判定为供应商额度耗尽，升级通知主人（24h 内不再自动换血）`)
+  void notifyOwner(host, `${room} 自动换血后仍持续 429/quota——这是供应商额度耗尽，换血救不了。`
+    + `请给当前供应商充值、切换供应商或修备胎通路。24 小时内不会再自动换血。`)
+}
+
+/** 私聊通知主人（走发送队列限频；失败只记日志）。 */
+function notifyOwner(host: SubHost, text: string): void {
+  const owner = host.config.admins[0]
+  if (owner === undefined) return
+  const parts = host.get('platform')
+  const out = parts?.out
+  const send = (): Promise<unknown> => parts!.api.sendPrivateMessage(owner, [{ type: 'text', data: { text } }])
+  if (out !== undefined) {
+    void out.push(send).catch((error: Error) => host.log(`session-reset: 通知主人失败：${error.message}`))
+  } else {
+    void send().catch((error: Error) => host.log(`session-reset: 通知主人失败：${error.message}`))
   }
 }
 
@@ -269,36 +343,15 @@ export const sessionResetPlugin: SubPlugin = {
     let busy = false
     const seen = new Set<string>()
     const streak = new OverflowStreak()
+    // 额度类（429/quota）的自动处置：连续 6 次 → 换血一次 → 换血后仍失败 → 升级通知（方案 A）。
+    const quota = new QuotaBloodletting()
     // 管理员 `/换血` 指令的入口；inbound 在私聊里拦下指令后调用。
     host.provide('sessionReset', {
-      async reset(room: string, reason: string) {
-        const registry = host.get('inbound')?.registry
-        if (registry === undefined) return { ok: false, note: '会话注册表还没就绪' }
-        const record = registry.get(room)
-        if (record !== undefined && record.tracker.running()) return { ok: false, note: '有回合在跑，稍后再试' }
-        const probe = host.bridge.sessionSize?.()
-        const measured = probe === undefined ? null : await probe.measure(`qq-${room}`).catch(() => null)
-        const size: SessionSize = measured ?? { tokens: 0, contextWindow: null, provider: 'unknown', model: 'unknown' }
-        try {
-          await resetRoom(host, registry, room, size, host.config.sessionReset as SessionResetConfig)
-          host.log(`session-reset: 手动换血 ${room}（${reason}）`)
-          return { ok: true, note: '历史已备份，下一句开始是新会话' }
-        } catch (error) {
-          return { ok: false, note: (error as Error).message }
-        }
-      },
+      reset: (room: string, reason: string) => manualReset(host, room, reason),
     })
-    // 连续 400：压缩失败时比 5 分钟一次的体积检查更快。
     const bus = host.get('gatewayErrors')
-    if (bus !== undefined) {
-      host.log('session-reset: 已订阅网关错误（连续 2 次同类 400 会主动换血）')
-      bus.handler = (room, detail) => {
-        if (!looksLikeOverflow(detail)) return
-        if (!streak.hit(room, Date.now())) return
-        host.log(`session-reset: ${room} 连续上下文类错误，安排换血`)
-        setTimeout(() => { void forceReset(host, room, streak) }, 5_000).unref?.()
-      }
-    }
+    if (bus !== undefined) subscribeGatewayErrors(host, bus, streak, quota)
+
     const timer = setInterval(() => {
       if (busy) return
       const config = host.config.sessionReset as SessionResetConfig

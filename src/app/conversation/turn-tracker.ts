@@ -16,7 +16,7 @@
 import type { AgentSession, PromptContent, TurnListener } from '../../ports/agent-gateway.js'
 import type { Clock } from '../../ports/clock.js'
 import type { TurnErrorInfo } from '../../ports/turn-hooks.js'
-import { GATEWAY_RETRY_MAX, classifyFailure, gatewayBackoffMs, isFutileToResend } from '../../core/retry-policy.js'
+import { GATEWAY_RETRY_MAX, classifyFailure, gatewayBackoffMs, isFutileToResend, isProviderSide } from '../../core/retry-policy.js'
 import type { GatewayHealth } from './gateway-health.js'
 
 export interface TurnTrackerDeps {
@@ -67,6 +67,8 @@ export class TurnTracker implements TurnListener {
   private expectSend = false
   /** 已经为这一轮催过「用工具发出去」；一轮最多一次。 */
   private mustSendNudged = false
+  /** 这一轮以失败收场（任何 kind）：此时"零工具调用"不是模型的错，不该催发送。 */
+  private lastTurnFailed = false
 
   constructor(private readonly deps: TurnTrackerDeps) {}
 
@@ -106,6 +108,7 @@ export class TurnTracker implements TurnListener {
     this.turnErrored = false
     this.expectSend = expectSend
     this.mustSendNudged = false
+    this.lastTurnFailed = false
   }
 
   /**
@@ -158,6 +161,7 @@ export class TurnTracker implements TurnListener {
 
   /** 宿主报错：分类、必要时安排重试。 */
   onError(error: { readonly raw: string }): void {
+    this.lastTurnFailed = true
     this.deps.onGatewayError?.(this.deps.room, error.raw)
     const action = classifyFailure(error.raw, {
       hadImages: this.lastPromptHadImages,
@@ -165,6 +169,7 @@ export class TurnTracker implements TurnListener {
     })
     this.deps.onTurnError?.(this.deps.room, action.kind === 'permanent' ? 'permanent' : 'retry', {
       resendFutile: isFutileToResend(error.raw),
+      providerSide: isProviderSide(error.raw),
     })
     if (action.kind === 'retry-text-only') {
       this.retryTextOnly()
@@ -205,6 +210,7 @@ export class TurnTracker implements TurnListener {
    * 多出一条 `turn done`。
    */
   sendCorrection(steps: number): string | null {
+    if (this.lastTurnFailed) return null
     if (!this.expectSend || this.mustSendNudged) return null
     if (steps !== 1) return null
     const text = this.deps.mustSendNudge?.() ?? ''
@@ -225,6 +231,8 @@ export class TurnTracker implements TurnListener {
    * 一次——它要是还只写文本，就到此为止，别把会话拉成无限来回。
    */
   private retryMustSend(steps: number | undefined): void {
+    // 这一轮是失败收场（403/超时…）：模型压根没机会说话，催它"发出去"只会多打一次模型调用。
+    if (this.lastTurnFailed) return
     if (!this.expectSend || this.mustSendNudged) return
     if (steps !== 1) return
     const session = this.session

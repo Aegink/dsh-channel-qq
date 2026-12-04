@@ -49,6 +49,13 @@ export function classifyFailure(
     && state.hadImages
     && !state.textOnlyRetryDone
   if (imageShaped) return { kind: 'retry-text-only' }
+  const lower = raw.toLowerCase()
+  // 超时是**暂时性**的：原来只认带引号的 `"TIMEOUT"` 码，而宿主给的超时消息是
+  // "Request timed out."（无引号码），于是 604 次超时全被当成永久失败、不重试
+  // （2026-10-31～11-04 日志实测）。重发同一包在超时场景是有意义的。
+  if (lower.includes('timed out') || lower.includes('timeout') || lower.includes('etimedout')) {
+    return { kind: 'retry' }
+  }
   const retriable = RETRIABLE_CODES.some((code) => raw.includes(`"${code}"`))
   return retriable ? { kind: 'retry' } : { kind: 'permanent' }
 }
@@ -73,10 +80,32 @@ const FUTILE_MARKERS = [
   'account_overdue',
   'arrearage',
   'model_not_found',
+  'invalid model',
+  // 供应商侧的鉴权/客户端限制（2026-11-04 千刀中转站：403 "This account only allows
+  // Codex official clients"；它还把 403 包成 SSE 错误流，适配器只看到"完成但没内容"）。
+  'forbidden_error',
+  'only allows codex',
+  'gateway_queue_full',
+  // 供应商侧故障：用户重发一百次也没用，该由管理员修。
+  'no adapter registered',
+  'completed response with no content',
+  'gateway time-out',
+  'gateway timeout',
 ] as const
 
 /** 这次失败是不是「重发也没用」的那一类。 */
 export function isFutileToResend(raw: string): boolean {
   const lower = raw.toLowerCase()
   return FUTILE_MARKERS.some((marker) => lower.includes(marker))
+}
+
+/**
+ * 这次失败是不是**模型供应商那一层**的问题（`LlmError`）。
+ *
+ * 为什么单独一个判据：逐条列错误串永远漏（2026-11-04 欠费 → 空响应 → 403 客户端限制
+ * → 503 api_error，四种形状四种漏法，每漏一次用户就被"再发一次试试"刷一遍）。
+ * 供应商侧的问题用户重发解决不了，该由管理员修；只有我们自己的 bug 才值得告诉用户。
+ */
+export function isProviderSide(raw: string): boolean {
+  return raw.toLowerCase().includes('llmerror')
 }

@@ -70,6 +70,12 @@ export interface SessionSpec {
   readonly presetId: string
   readonly provider: string
   readonly model: string
+  /**
+   * 实时路由：每次模型请求都会问一次，后台换供应商立刻生效（不用重启、不用重建会话）。
+   *
+   * 不给时退回 `provider`/`model` 这两个静态值（老装配与测试原样）。
+   */
+  readonly route?: () => { readonly provider: string; readonly model: string }
   /** 会话标题（后台会话列表里显示的那一行）。 */
   readonly title: string
   readonly permissionPreset: string

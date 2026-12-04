@@ -65,7 +65,9 @@ export class Reliability {
     // 「重发没用」不等于「没处理完」：照原样说"再发一次试试"只会让人白试，
     // 而且配额一直耗着时会变成每 10 分钟一句的刷屏（2026-10-30 群聊事故）。
     // 这类失败该被修的是 provider 配置，所以只叫管理员。
-    if (info?.resendFutile === true) {
+    // 供应商侧的问题（欠费/鉴权/客户端限制/503/空响应）用户重发解决不了：
+    // 只记管理员告警。逐条列错误串永远漏，所以按"失败来自哪一层"判断。
+    if (info?.resendFutile === true || info?.providerSide === true) {
       this.alertAdmin(room)
       return
     }

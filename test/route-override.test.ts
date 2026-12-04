@@ -64,3 +64,15 @@ test('路由覆盖：已经一致时原样返回，不复制对象', async () =>
   const input: Selection = { ...CURRENT }
   assert.equal(await h.request(input), input, '已经一致就该原样返回，不复制对象')
 })
+
+test('路由覆盖：解析器每次请求都重新取值——后台换供应商立刻生效', async () => {
+  const h = ctxHarness()
+  let current: Selection = { provider: 'old-provider', model: 'old-model' }
+  installModelOverride(h.ctx as never, () => current)
+  assert.deepEqual(await h.request(STALE), { provider: 'old-provider', model: 'old-model' })
+
+  // 后台换成新供应商（会话没重建、进程没重启）
+  current = { provider: 'new-provider', model: 'new-model' }
+  assert.deepEqual(await h.request(STALE), { provider: 'new-provider', model: 'new-model' },
+    '下一次请求必须跟着换（2026-11-04：群会话仍按已移除的旧供应商发请求）')
+})

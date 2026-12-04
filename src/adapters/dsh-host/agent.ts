@@ -105,3 +105,29 @@ export function onAgentEvent<K extends keyof AgentEventMap>(
   const events = agentCtx as unknown as { on(event: string, handler: unknown): unknown }
   events.on(event, listener as never)
 }
+
+/**
+ * 一次失败的原始串——**必须带上 message**。
+ *
+ * 为什么不能直接 `JSON.stringify(error)`：`Error#message` 是**非可枚举**属性，
+ * stringify 之后只剩 `{"name":"LlmError"}`。而失败分类（`classifyFailure` /
+ * `isFutileToResend`）就是对着这串做子串匹配的，于是：
+ *
+ *   403 {"code":"insufficient_quota","message":"账户已欠费…"} → 变成 {"name":"LlmError"}
+ *   → 认不出"额度耗尽" → 当成普通永久失败 → 每 10 分钟给用户发一次
+ *     「刚才那条没处理完，再发一次试试」（2026-11-02 欠费事故，整整一天）
+ *
+ * 这里显式把 name/message/code/status 摊平，既保住分类能力，也保住日志可读性。
+ */
+export function errorRawOf(error: unknown, payload: unknown): string {
+  if (error instanceof Error) {
+    const extra = error as Error & { code?: unknown; status?: unknown }
+    return JSON.stringify({
+      name: error.name,
+      message: error.message,
+      ...extra.code === undefined ? {} : { code: extra.code },
+      ...extra.status === undefined ? {} : { status: extra.status },
+    })
+  }
+  return JSON.stringify(error ?? payload)
+}

@@ -15,6 +15,8 @@ export interface SessionResetConfig {
   checkIntervalMin: number
   /** 定期换血：多少天强制换一次（0 = 关闭）。 */
   maxAgeDays: number
+  /** 额度类（429/quota）连续失败自动换血 + 升级通知（方案 A，默认开）。 */
+  quotaBloodletting: boolean
   /** 单回合最长运行时间（分钟）；超时强制换血（0 = 关闭）。 */
   maxTurnMinutes: number
   /** 需要更激进阈值的房间（逗号分隔：`dm-1000000002,group-1000000004`）。 */
@@ -46,6 +48,11 @@ export const SESSION_RESET_GROUPS: FieldGroup[] = [
       maxAgeDays: n('定期换血', 7, {
         hot: 'live', min: 0, max: 365, unit: '天',
         help: '距上次换血超过这么多天就重置一次（0 = 关闭）。上下文腐化是渐进的，定期重置比等出事便宜。',
+      }),
+      quotaBloodletting: b('额度失败自动换血', true, {
+        hot: 'live',
+        help: '同一房间连续 6 次 429/quota 类失败时自动换血一次（带备份并私聊通知）；'
+          + '换血后仍失败则判定供应商额度耗尽，升级通知主人且 24 小时内不再自动换血。',
       }),
       maxTurnMinutes: n('回合超时', 10, {
         hot: 'live', min: 0, max: 240, unit: '分钟',

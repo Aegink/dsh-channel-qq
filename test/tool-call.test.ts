@@ -96,7 +96,7 @@ test('失败分类：分类结论随失败事件交给告知层', () => {
   const h = trackerHarness()
   h.tracker.begin('一包', false)
   h.tracker.onError({ raw: QUOTA_403 })
-  assert.deepEqual(h.errors, [{ kind: 'permanent', info: { resendFutile: true } }])
+  assert.deepEqual(h.errors, [{ kind: 'permanent', info: { resendFutile: true, providerSide: true } }])
 
   const other = trackerHarness()
   other.tracker.begin('一包', false)
@@ -205,4 +205,25 @@ test('同回合纠正：调过工具 / 主动回合 / 重复边界都不插手',
   twice.tracker.begin('一包', false, true)
   assert.ok(twice.tracker.sendCorrection(1) !== null)
   assert.equal(twice.tracker.sendCorrection(1), null, '同一个回合只催一次')
+})
+
+test('失败收场的一轮：不催发送（模型根本没机会说话）', () => {
+  const h = nudgeHarness()
+  h.tracker.begin('一包', false, true)
+  h.tracker.onError({ raw: '{"code":"insufficient_quota"}' })
+  h.tracker.onIdle(1)
+  assert.equal(h.sent.length, 0, '403 欠费这类失败不该再补一句「用工具发出去」')
+  assert.equal(h.tracker.sendCorrection(1), null, '同回合纠正也不该插手')
+})
+
+test('失败分类：供应商层（LlmError）的失败带 providerSide 标记', () => {
+  const h = trackerHarness()
+  h.tracker.begin('一包', false)
+  h.tracker.onError({ raw: JSON.stringify({ name: 'LlmError', message: '503: Service temporarily unavailable' }) })
+  assert.equal(h.errors[0]?.info?.providerSide, true)
+
+  const ours = trackerHarness()
+  ours.tracker.begin('一包', false)
+  ours.tracker.onError({ raw: JSON.stringify({ name: 'TypeError', message: 'boom' }) })
+  assert.equal(ours.errors[0]?.info?.providerSide, false)
 })

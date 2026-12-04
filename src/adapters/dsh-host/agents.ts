@@ -30,12 +30,13 @@ import {
   type AgentsService, type ChannelAgentHandle, type WorkspaceEntry,
 } from '../../services.js'
 import {
-  agentStatusOf, buildUserMessage, errorChain, injectAgent, onAgentEvent, steerAgent,
+  agentStatusOf, buildUserMessage, errorChain, errorRawOf, injectAgent, onAgentEvent, steerAgent,
 } from './agent.js'
 import { installSendLoopGuard } from './send-loop.js'
 import { installModelOverride } from './route-override.js'
 import { installTurnSteps, takeTurnSteps } from './turn-steps.js'
 import { installTurnStopping } from './turn-stopping.js'
+import { archiveCorruptSession } from './session-recovery.js'
 
 /** 恢复一个"已存在"的会话时，最多试几次、每次等多久。 */
 const RESUME_ATTEMPTS = 3
@@ -161,7 +162,7 @@ class DshAgentGateway implements AgentGateway {
       if (raw.ctx !== undefined) {
         watchTurns(raw.ctx, spec)
         // 每次接上都要重装：Web UI 或过期的请求头会在回合之间悄悄换掉路由。
-        installModelOverride(raw.ctx, route)
+      installModelOverride(raw.ctx, spec.route ?? (() => route))
       }
       this.log(`resumed session ${sessionId} (route ${route.provider}/${route.model})`)
       const resumed = await this.finish({ agent: raw }, sessionId, workspace, spec, route)
@@ -247,7 +248,18 @@ class DshAgentGateway implements AgentGateway {
         this.log(`resume retry ${attempt + 1} failed: ${errorChain(resumeError).slice(0, 120)}`)
       }
     }
-    if (resumed === null) throw lastError
+    if (resumed === null) {
+      // 会话日志损坏（zstd 头写坏）时 resume 永远失败：归档坏日志再建一个新的，
+      // 否则这个房间彻底死掉（2026-10-29 事故：三次重试全失败、后台 500）。
+      if (lastError !== null && String(lastError).includes('stored log is corrupt')) {
+        const archived = await archiveCorruptSession(String(sessionId))
+        this.log(
+          `session ${sessionId} 的日志已损坏：${archived ? '已归档坏日志，重建会话（历史会丢）' : '归档失败，仍按原样报错'}`,
+        )
+        if (archived) return toRaw(await this.seam.agents.create({ ...createOptions, sessionId }))
+      }
+      throw lastError
+    }
     return resumed
   }
 
@@ -271,7 +283,7 @@ class DshAgentGateway implements AgentGateway {
     // 每一次接上都要重压路由，**包括 resume**：会话头里写的是上一次运行的
     // provider/model，不重压就会一直按那条（可能已经欠费/下线的）路由发请求。
     const agentCtx = raw.agent.ctx
-    if (agentCtx !== undefined) installModelOverride(agentCtx, route)
+    if (agentCtx !== undefined) installModelOverride(agentCtx, spec.route ?? (() => route))
     return wrap(raw, String(sessionId))
   }
 
@@ -328,7 +340,9 @@ function watchTurns(agentCtx: Context, spec: SessionSpec): void {
   })
   onAgentEvent(agentCtx, 'agent/error', (payload) => {
     const err = payload?.error
-    const raw = JSON.stringify(err ?? payload)
+    // 必须带上 message：`JSON.stringify(error)` 会丢掉非可枚举的 `Error#message`，
+    // 分类器就看不到 `insufficient_quota` 这类关键串（见 errorRawOf 的说明）。
+    const raw = errorRawOf(err, payload)
     // JSON.stringify drops Error#message (non-enumerable), so read it directly:
     // a bare `{"name":"SessionFormatError"}` hid the actual refusal reason.
     const detail = err instanceof Error ? `${err.name}: ${err.message}` : raw

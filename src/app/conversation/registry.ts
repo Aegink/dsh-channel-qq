@@ -267,6 +267,8 @@ export class ConversationRegistry {
       presetId: config.agentPreset,
       provider: route.provider,
       model: route.model,
+      // 实时路由：会话开着的时候后台换了供应商，下一次请求就用新的（2026-11-04）。
+      route: () => this.routeFor(record),
       title: record.isGroup ? `QQ 群${record.chatId}` : `QQ 私聊${record.chatId}`,
       permissionPreset: config.permissionPreset,
       // 取值函数而不是快照：后台把步数上限从 0 改成 20 必须立即生效。

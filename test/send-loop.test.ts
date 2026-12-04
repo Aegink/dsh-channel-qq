@@ -148,7 +148,15 @@ test('状态落盘：换血/重启后同一条不能再发一遍', async () => {
   // 落盘（节流 0ms → 立刻写）
   const save = createSendGuardSaver(() => before.snapshot(), file, () => {}, 0)
   save()
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  // 写盘是异步的：固定 50ms 在负载高的机器上不够（发布时偶发 ENOENT，卡过两次门禁）。
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      await readFile(file, 'utf8')
+      break
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }
   const written = JSON.parse(await readFile(file, 'utf8')) as { rooms: Array<{ room: string }> }
   assert.ok(written.rooms.some((item) => item.room === room), `要写出房间状态：${JSON.stringify(written)}`)
 

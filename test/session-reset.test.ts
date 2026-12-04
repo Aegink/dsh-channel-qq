@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { OverflowStreak, isResetCommand, looksLikeOverflow, sessionExpired, shouldResetSession } from '../src/core/session-reset.js'
+import { OverflowStreak, looksLikeOverflow, parseResetCommand, sessionExpired, shouldResetSession } from '../src/core/session-reset.js'
 
 test('窗口未知 / 非有限值：不换血', () => {
   assert.equal(shouldResetSession(1_000_000, null, 0.7), false)
@@ -55,15 +55,21 @@ test('错误文本识别：网关包装的 400 与标准上下文错误', () => 
   assert.equal(looksLikeOverflow('Connection error.'), false)
 })
 
-test('管理员换血指令的识别：只认固定写法', () => {
-  assert.equal(isResetCommand('/换血'), true)
-  assert.equal(isResetCommand('换血'), true)
-  assert.equal(isResetCommand('/重置会话'), true)
-  assert.equal(isResetCommand('/reset'), true)
-  assert.equal(isResetCommand('  /Reset  '), true)
-  assert.equal(isResetCommand('换血一下'), false)
-  assert.equal(isResetCommand('请换血'), false)
-  assert.equal(isResetCommand('/换血 顺便'), false)
+test('管理员换血指令的识别：只认固定写法（2026-11-21 起支持目标参数）', () => {
+  // 旧行为（不带参数 = 主人自己的私聊）
+  assert.deepEqual(parseResetCommand('/换血'), { kind: 'self' })
+  assert.deepEqual(parseResetCommand('换血'), { kind: 'self' })
+  assert.deepEqual(parseResetCommand('/重置会话'), { kind: 'self' })
+  assert.deepEqual(parseResetCommand('/reset'), { kind: 'self' })
+  assert.deepEqual(parseResetCommand('  /Reset  '), { kind: 'self' })
+  // 新目标
+  assert.deepEqual(parseResetCommand('/换血 群 1000000004'), { kind: 'group', groupId: 1000000004 })
+  assert.deepEqual(parseResetCommand('/换血 私聊'), { kind: 'self' })
+  assert.deepEqual(parseResetCommand('/换血 全部'), { kind: 'all' })
+  // 不是指令
+  assert.equal(parseResetCommand('换血一下'), null)
+  assert.equal(parseResetCommand('请换血'), null)
+  assert.equal(parseResetCommand('/换血 顺便'), null, '乱参数不是指令（交回正常流程）')
 })
 
 test('定期换血：按天数判断，0 关闭，未知时间不触发', () => {

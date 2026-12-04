@@ -34,4 +34,6 @@ export interface TurnHooks {
 export interface TurnErrorInfo {
   /** 重发也不会有不同结果（额度耗尽、鉴权失败、账号欠费、模型被下线）。 */
   readonly resendFutile: boolean
+  /** 失败来自模型供应商那一层（LlmError）；这类问题用户重发解决不了。 */
+  readonly providerSide?: boolean
 }

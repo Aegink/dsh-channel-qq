@@ -9,12 +9,12 @@ import assert from 'node:assert/strict'
 
 const { ChannelHealthMonitor } = await import('../src/features/channel-health/index.js')
 
-function harness(opts: { enabled?: boolean; status?: () => Promise<unknown> } = {}) {
+function harness(opts: { enabled?: boolean; status?: () => Promise<unknown>; connected?: boolean } = {}) {
   let now = 1_000_000
   const sent: string[] = []
   const logs: string[] = []
   const monitor = new ChannelHealthMonitor({
-    client: { isConnected: () => true } as never,
+    client: { isConnected: () => opts.connected !== false } as never,
     api: {
       getStatus: opts.status ?? (async () => ({ online: true, good: true })),
       sendPrivateMessage: async (_id: number, message: Array<{ data: { text: string } }>) => {
@@ -92,4 +92,13 @@ test('渠道健康：入站消息到达即视为恢复', async () => {
   h.monitor.onInbound()
   assert.equal(h.monitor.isAlerting(), false)
   assert.match(h.sent.at(-1) ?? '', /恢复/)
+})
+
+test('告警：通道没连接时不发私聊，只落一条日志（断线时曾刷 94 条发送失败）', async () => {
+  const h = harness({ connected: false, status: async () => { throw new Error('QQ not connected') } })
+  await h.monitor.tick()
+  h.advance(61_000)
+  await h.monitor.tick()
+  assert.equal(h.sent.length, 0, 'QQ 断了发不出去，不必尝试')
+  assert.ok(h.logs.some((line) => line.includes('通道未连接')), '要留下一条可查的日志')
 })

@@ -129,6 +129,12 @@ export class ChannelHealthMonitor {
       this.log('health: 未配置 admins[0]，告警只落日志，不发私聊')
       return
     }
+    // QQ 断了就没有 QQ 通道可用：再发一次只会失败，把日志刷成噪音
+    // （2026-11-04 一次断线累计 94 条「告警发送失败」）。
+    if (!this.client.isConnected()) {
+      this.log(`health: 通道未连接，告警只落日志：${text}`)
+      return
+    }
     void this.out.push(() => this.api.sendPrivateMessage(master, [{ type: 'text', data: { text: `【通道告警】${text}` } }]))
       .catch((error: unknown) => this.log(`health: 告警发送失败 ${error instanceof Error ? error.message : String(error)}`))
   }

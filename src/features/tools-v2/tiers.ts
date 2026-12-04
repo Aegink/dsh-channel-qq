@@ -13,14 +13,27 @@ import { isMergedToolName } from './mapping.js'
 
 export type ToolTier = 'group' | 'master-dm' | 'system'
 
-/** 群档开放的工具（§6.2 的十个）。组管理员动作不在这里：它由策略按信任拒。 */
+/** 群档开放的工具（§6.2 的十个，2026-10-25 增补两个文件工具）。
+ *
+ * `qq_file` / `qq_group_file` 2026-10-25 进群档：线上实测巡逻/群回合里模型发文件、
+ * 查群文件库被档位拦（policy.tool-tier.system/group），而发图（qq_image）本来
+ * 就是群档——图片能发文件不能发，规则不一致。安全性：
+ *   - `qq_file` 的 send_private/url 是低危动作（与发图同权）；
+ *   - `qq_group_file` 的**写操作**另有 tool-policy 的 `group-file.write`
+ *     （仅 master）兜底，档位放行的只是 list/download 这类读——与 qq_group_admin
+ *     的特例同一模式（档位放行、策略按信任判）。
+ */
 const GROUP_TIER_TOOLS: ReadonlySet<string> = new Set([
   'qq_message', 'qq_lookup', 'qq_sticker', 'qq_voice', 'qq_music',
   'qq_link', 'qq_image', 'qq_quote', 'qq_remind', 'qq_memory',
+  'qq_file', 'qq_group_file',
 ])
 
-/** 系统档开放的工具（事件书 P6f 预留）。 */
-const SYSTEM_TIER_TOOLS: ReadonlySet<string> = new Set(['qq_message', 'qq_memory', 'qq_lookup'])
+/** 系统档开放的工具（事件书 P6f 预留）。qq_group_file 的写操作仍由策略拦
+ * （system ≠ master），放行的是 list/download 读——巡逻要能翻群文件库。 */
+const SYSTEM_TIER_TOOLS: ReadonlySet<string> = new Set([
+  'qq_message', 'qq_memory', 'qq_lookup', 'qq_file', 'qq_group_file',
+])
 
 /**
  * 会话 id + 本回合信任档 → 档位；不是 QQ 会话返回 null（不归本规则管）。
@@ -66,6 +79,8 @@ export function tierDenyFor(
   const allowed = tier === 'group' ? GROUP_TIER_TOOLS : SYSTEM_TIER_TOOLS
   if (allowed.has(call.name)) return null
   // 群档里的 qq_group_admin 不按档位拒：交给策略按"本回合是谁发起的"判（仅 master）。
+  // qq_group_file 同理：档位放行读，写操作由策略的 group-file.write（仅 master）兜。
   if (tier === 'group' && call.name === 'qq_group_admin') return null
+  if (tier === 'group' && call.name === 'qq_group_file') return null
   return tier === 'group' ? POLICY_REASONS.toolTierGroup : POLICY_REASONS.toolTierSystem
 }

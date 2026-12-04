@@ -127,3 +127,32 @@ test('回合告知：慢回合提示照旧不受失败分类影响', async () =>
   assert.deepEqual(h.sent.map((s) => s.text), ['[notice/slow-turn]'])
   h.service.end('group-107')
 })
+
+test('回合告知：供应商侧失败（503/空响应）不发「再发一次」，只告管理员', () => {
+  const h = harness({ slowNotice: false, slowAfterMs: 10, failureNotice: true })
+  h.service.begin('dm-280')
+  h.service.error('dm-280', 'permanent', { resendFutile: false, providerSide: true })
+  h.service.end('dm-280')
+  assert.equal(h.sent.length, 0, '503 这类供应商故障，用户重发解决不了')
+  assert.equal(h.logs.filter((line) => line.includes('重发也无用')).length, 1)
+})
+
+test('回合告知：非供应商侧的永久失败仍然告诉用户', () => {
+  const h = harness({ slowNotice: false, slowAfterMs: 10, failureNotice: true })
+  h.service.begin('dm-280')
+  h.service.error('dm-280', 'permanent', { resendFutile: false, providerSide: false })
+  h.service.end('dm-280')
+  assert.deepEqual(h.sent.map((s) => s.text), ['[notice/turn-failed]'])
+})
+
+test('接线：失败分类结论必须传到告知层（这里曾经把 info 丢掉）', async () => {
+  const { turnHooksOf } = await import('../src/features/inbound/runtime-helpers.js')
+  const seen: unknown[][] = []
+  const host = {
+    get: (key: string) => (key === 'reliability'
+      ? { begin() {}, end() {}, error: (...args: unknown[]) => { seen.push(args) } }
+      : undefined),
+  } as never
+  turnHooksOf(host).error?.('dm-1', 'permanent', { resendFutile: true, providerSide: true })
+  assert.deepEqual(seen[0], ['dm-1', 'permanent', { resendFutile: true, providerSide: true }])
+})

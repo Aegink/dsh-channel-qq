@@ -298,7 +298,7 @@ test('音乐翻译：登录与歌单按旧 shape 生成参数', () => {
 
 // ── 档位与两套开关 ──────────────────────────────────────────────────────────
 
-test('档位：群档拒其余六类、主人私聊全开、系统档只放三组', () => {
+test('档位：群档拒其余六类、主人私聊全开；文件工具 2026-10-25 进群/系统档', () => {
   const groupSession = `qq-group-${GROUP}`
   const masterDm = `qq-dm-${MASTER}`
   assert.equal(tierOfSession(groupSession, [MASTER]), 'group')
@@ -306,17 +306,30 @@ test('档位：群档拒其余六类、主人私聊全开、系统档只放三�
   assert.equal(tierOfSession(`qq-dm-${OTHER}`, [MASTER]), 'group', '非主人的私聊按群档（保守）')
   assert.equal(tierOfSession('qq-system-events', [MASTER]), 'system')
   assert.equal(tierOfSession('other-agent', [MASTER]), null)
-  for (const name of ['qq_group_file', 'qq_file', 'qq_rss', 'qq_learn', 'qq_flood', 'qq_affection']) {
+  for (const name of ['qq_rss', 'qq_learn', 'qq_flood', 'qq_affection']) {
     assert.ok(tierDenyFor({ name, agentId: groupSession }, [MASTER]) !== null, `${name} 应被群档拒`)
   }
   for (const name of MERGED_TOOL_NAMES) {
     assert.equal(tierDenyFor({ name, agentId: masterDm }, [MASTER]), null, `主人私聊应全开：${name}`)
   }
   assert.equal(tierDenyFor({ name: 'qq_group_admin', agentId: groupSession }, [MASTER]), null, '组管理动作留给策略判')
-  assert.ok(tierDenyFor({ name: 'qq_rss', agentId: 'qq-system-x' }, [MASTER]) !== null, '系统档只放三组')
+  assert.ok(tierDenyFor({ name: 'qq_rss', agentId: 'qq-system-x' }, [MASTER]) !== null, '系统档拒档外工具')
   assert.equal(tierDenyFor({ name: 'qq_message', agentId: 'qq-system-x' }, [MASTER]), null)
   assert.equal(tierDenyFor({ name: 'qq_rss', agentId: 'other-agent' }, [MASTER]), null, '非 QQ 会话不归档位管')
   assert.equal(tierDenyFor({ name: 'write', agentId: groupSession }, [MASTER]), null, '宿主工具不归档位管')
+})
+
+test('档位：qq_file / qq_group_file 放行（2026-10-25 事故回归：巡逻发文件被拦）', () => {
+  const groupSession = `qq-group-${GROUP}`
+  // 2026-11-21 线上：巡逻（system 信任）想发文件/查群文件库，被 tool-tier 拦——
+  // 发图（qq_image）本来群档就放，图片能发文件不能发是规则不一致。
+  assert.equal(tierDenyFor({ name: 'qq_file', agentId: groupSession }, [MASTER]), null, '群档放行发文件')
+  assert.equal(tierDenyFor({ name: 'qq_group_file', agentId: groupSession }, [MASTER]), null, '群档放行（写操作由策略 group-file.write 兜）')
+  // system 信任（巡逻）的回合落在群会话上：发文件放行，群文件管理也放行读——
+  // 写操作（upload/delete…）由 tool-policy 的 group-file.write（仅 master）拦。
+  assert.equal(tierDenyFor({ name: 'qq_file', agentId: groupSession }, [MASTER], 'system'), null)
+  assert.equal(tierDenyFor({ name: 'qq_group_file', agentId: groupSession }, [MASTER], 'system'), null)
+  assert.ok(tierDenyFor({ name: 'qq_music', agentId: groupSession }, [MASTER], 'system') !== null, 'system 档的其它工具照旧拒')
 })
 
 test('档位：按**本回合信任**判系统档（P6f 的事件书回合发进群会话）', () => {

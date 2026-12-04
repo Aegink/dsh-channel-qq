@@ -1,3 +1,18 @@
+## 0.1.1 — 2026-12-04
+
+### 修复（issue #7：值错误 / 无法请求上游模型）
+
+- **源码早修好了，发出去的包还是坏的**：`required: true` 写进工具属性内部的问题 2026-10-30
+  就在 `2e2ea77` 里从源码删掉了（issue #6），但 npm 上的 `0.1.0` 是 2026-10-27 打的包，
+  比修复早三天，之后一直没重新发版——所以「装最新版」的人拿到的仍是带 bug 的构建。
+- **根因在打包，不在源码**：`npm publish` 之前没有任何脚本强制重新构建，而 `files` 里的
+  `build/` 就是工作区里上一次留下的产物。现在 `prepare` 固定跑 `npm run build`
+  ——`prepare` 在 `npm pack` / `npm publish` / `npm install` 三处都会触发，所以
+  `npm i github:Aegink/dsh-channel-qq` 这种从仓库直装也第一次能装上能跑的产物
+  （此前仓库里没有 `build/`，直装必然缺 `main`），发包机器上的 `build/` 不再有机会是旧的。
+- 回归护栏一直有（`test/tools-v2.test.ts`「工具 schema：required 必须是字符串数组」），
+  它守住的是重新构建的那份源码；躺在 registry 里的旧产物它管不到。
+
 ## [Unreleased]
 
 ### 修复（2026-10-31·QQ 掉线没人知道）

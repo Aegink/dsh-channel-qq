@@ -66,10 +66,13 @@ export function turnHooksOf(host: SubHost): TurnHooks {
       capture()?.end(room)
     },
     // 出错先撤提示；指标只标记失败（样本在 end 落），可靠性按 retry/permanent 分流。
-    error: (room, kind) => {
+    error: (room, kind, info) => {
       host.get('interaction')?.end(room)
       host.get('metrics')?.error(room)
-      host.get('reliability')?.error(room, kind)
+      // `info` 必须原样转下去：告知层靠它区分「用户重发有用/没用」。
+      // 2026-11-04 这里漏了第三个参数，于是欠费/403/503 全被当成普通失败，
+      // 每 10 分钟给用户发一次「刚才那条没处理完，再发一次试试」。
+      host.get('reliability')?.error(room, kind, info)
     },
   }
 }
