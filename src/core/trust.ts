@@ -84,17 +84,23 @@ export class TurnTrustLedger {
 /**
  * 一包文本里出现过的发送者（行标里的 `(QQ号)`）的最低档；一个都没认出来时 null。
  *
- * 从**组包结果**里认（而不是从事件流里攒）：这样"包里出现过 member 的消息"的口径
- * 与包的实际内容完全一致——被 requireMention 丢掉的消息不会污染整回合，引用里带
- * 出来的别人的话会（那正是"包里有 member 的发言"）。昵称或引用正文里伪造的数字
- * 只会**多**认出发送者，方向是收紧而不是放宽。
+ * 只认真正的**发送者行标**与 `[引用 昵称(QQ)：…]` 前缀，不认任意括号数字：
+ * 记忆证据/知识库正文里常有「主群（1000000004）」这类群号，旧的全量正则会把
+ * 群号当 (QQ 号) 误判成 member，导致主人私聊回合被降档、连群文件写操作都拦下
+ * （2026-12-18 实测：记忆里带 `（1000000004）` 时 qq_group_file 被 trust=member 拒绝）。
+ * 仍然从**组包结果**里认：被 requireMention 丢掉的消息不会污染整回合，
+ * 引用带出来的别人的话会污染（那正是"包里有 member 的发言"）。
  */
 export function taintOfText(text: string, admins: readonly number[]): Trust | null {
   let taint: Trust | null = null
-  for (const match of text.matchAll(/[(（](\d{5,12})[)）]/g)) {
-    const trust = trustOfSender(Number(match[1]), admins)
+  const consider = (raw: string): void => {
+    const trust = trustOfSender(Number(raw), admins)
     taint = taint === null ? trust : lowestTrust(taint, trust)
   }
+  // 发送者行标：`13:10 昵称(QQ号) #-消息号 …`（可选 [管理员]，消息号可负）
+  for (const m of text.matchAll(/(?:^|\n)[^\n]*?[（(](\d{5,12})[)）](?:\[[^\]\n]*\])?\s*#-?\d+(?=\s|[：:])/g)) consider(m[1]!)
+  // 引用前缀：`[引用 昵称(QQ号)：…]`
+  for (const m of text.matchAll(/\[引用[^\]\n]*[（(](\d{5,12})[)）]\s*[：:]/g)) consider(m[1]!)
   return taint
 }
 

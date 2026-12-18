@@ -112,11 +112,11 @@ function applyAt(data: { readonly qq: string }, event: OneBotEvent, parsed: Pars
   if (Number.isSafeInteger(id) && id > 0 && !parsed.atIds.includes(id)) parsed.atIds.push(id)
 }
 
-/** 引用段：只认正整数消息号。 */
+/** 引用段：SnowLuma 的 message_id 是 int32 哈希（可为负），只排除 0 与非整数。 */
 function applyReply(data: { readonly id: string }, parsed: ParsedInbound): void {
   const rawId = data.id
   const id = typeof rawId === 'number' ? rawId : Number(String(rawId ?? '').trim())
-  if (Number.isSafeInteger(id) && id > 0) parsed.replyToMessageId = id
+  if (Number.isSafeInteger(id) && id !== 0) parsed.replyToMessageId = id
   else log_reply_parse(rawId)
 }
 

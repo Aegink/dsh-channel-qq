@@ -111,6 +111,15 @@ test('core/trigger：概率与语气提示', () => {
   assert.equal(reactionHintOf(TRIGGER, groupEvent()), null)
 })
 
+test('core/message：SnowLuma 负 message_id 的引用段也要保留（int32 哈希可为负）', () => {
+  const got = parseInbound(groupEvent({
+    message: [{ type: 'reply', data: { id: '-1576368025' } }, { type: 'text', data: { text: '回你' } }],
+  }))
+  assert.equal(got.replyToMessageId, -1576368025)
+  const positive = parseInbound(groupEvent({ message: [{ type: 'reply', data: { id: '8800' } }] }))
+  assert.equal(positive.replyToMessageId, 8800)
+})
+
 // ── batching ────────────────────────────────────────────────────────────────
 
 const LIMITS = { maxMessages: 20, maxChars: 100 }

@@ -15,6 +15,12 @@
 
 ## [Unreleased]
 
+### 修复（2026-12-18 晚·污点误判 / 负消息号引用 / 恢复日志）
+
+- **主人私聊回合被误降为 member**：`taintOfText` 原来扫描包内任意 `(数字)`，记忆证据里的「主群（1000000004）」被当成 member 发送者，导致 `qq_group_file` 写操作被 `policy.group-file.master-only` 拦下。现在只认真正的发送者行标（`HH:MM 昵称(QQ号) #消息号`）和 `[引用 昵称(QQ号)：…]` 前缀。
+- **SnowLuma 负 message_id 引用段被丢**：回执段解析原来只认正整数消息号，导致负 int32 哈希 id 的引用被丢弃且 `/var/log/dsh.log` 刷出大量 `unparseable reply id`；现在保留非 0 的安全整数（正负都认），引用上下文恢复正常。
+- **恢复既有会话不再打印 `create failed`**：`already exists` 是重启后恢复持久化会话的正常路径，日志改为 `session … already exists; resuming persisted session`。
+
 ### 新增（2026-12-18·SnowLuma 2.0.3 200 个原生动作全量接入）
 
 - **200/200 个 SnowLuma 声明式 action 全部接入**：新增 `qq_snowluma`（只读目录/描述/调用，

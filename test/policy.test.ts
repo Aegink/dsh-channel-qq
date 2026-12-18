@@ -81,6 +81,21 @@ test('污点提取：从包的发送者行标认最低档（引用前缀也算�
     '引用带出来的别人的话也算',
   )
   assert.equal(taintOfText('没有任何发送者标记的一段话', admins), null)
+  assert.equal(
+    taintOfText('1）（技能 · 世界 · 2026-12-17 · memory）2026-12-17 晚主群（1000000004）：搬运工（QQ 82411356）是群主。', admins),
+    null,
+    '记忆证据里的中文括号群号不是发送者行标，不能把主人回合降成 member',
+  )
+  assert.equal(
+    taintOfText(`13:10 ⁧‭(${MASTER}) #-1671566850 [@咱]：可以整理群文件了`, admins),
+    'master',
+    'SnowLuma 负消息号的发送者行标也要认',
+  )
+  assert.equal(
+    taintOfText('11:19 书山(930237602)[管理员] #1365525113 [@咱]：整理群文件啊', admins),
+    'member',
+    '带管理员标记的发送者行标仍算 member（admins 里没他）',
+  )
 })
 
 test('发起人档位：user/notice 认 QQ 号；后台注入是 master；定时任务是 system', () => {

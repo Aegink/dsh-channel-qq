@@ -218,8 +218,11 @@ class DshAgentGateway implements AgentGateway {
       return toRaw(handle)
     } catch (createError) {
       // 这个 id 是上一次运行留下的：把它的历史重新水合出来，而不是让这一包失败。
-      this.log(`create failed for ${sessionId}: ${errorChain(createError).slice(0, 200)}`)
-      if (!String(createError).includes('already exists')) throw createError
+      if (!String(createError).includes('already exists')) {
+        this.log(`create failed for ${sessionId}: ${errorChain(createError).slice(0, 200)}`)
+        throw createError
+      }
+      this.log(`session ${sessionId} already exists; resuming persisted session`)
     }
     let resumed: RawHandle | null = null
     let lastError: unknown = null
