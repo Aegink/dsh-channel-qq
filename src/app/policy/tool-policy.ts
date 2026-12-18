@@ -35,6 +35,7 @@ export const POLICY_REASONS = {
   groupMasterOnly: 'policy.group-admin.master-only',
   groupBan: 'policy.group-ban.master-or-admin',
   groupFile: 'policy.group-file.master-only',
+  snowlumaAdmin: 'policy.snowluma.master-only',
   affection: 'policy.affection.master-dm-only',
   workspaceWrite: 'policy.workspace-write.master-only',
   workspacePath: 'policy.workspace-write.path-not-allowed',
@@ -54,6 +55,7 @@ export function guardTemplateKey(reasonKey: string): string | null {
     case POLICY_REASONS.groupMasterOnly: return 'guards/denied-group-admin'
     case POLICY_REASONS.groupBan: return 'guards/denied-group-ban'
     case POLICY_REASONS.groupFile: return 'guards/denied-group-file'
+    case POLICY_REASONS.snowlumaAdmin: return 'guards/denied-snowluma'
     case POLICY_REASONS.affection: return 'guards/denied-affection'
     case POLICY_REASONS.workspaceWrite:
     case POLICY_REASONS.workspacePath: return 'guards/denied-workspace-write'
@@ -90,6 +92,7 @@ export type ToolAction =
   | 'group.master-only'
   | 'group.ban'
   | 'group-file.write'
+  | 'snowluma.control'
   | 'affection'
   | 'memory.write'
   | 'workspace.write'
@@ -100,10 +103,11 @@ const MASTER_ONLY_TOOLS = new Set([
   'qq_set_group_card', 'qq_set_essence', 'qq_delete_essence',
 ])
 
-/** 群文件写操作（上传/移动/改名/删除；建文件夹也算写）。 */
+/** 群文件写操作（上传/移动/改名/删除；建文件夹/删文件夹/改文件夹名也算写）。 */
 const GROUP_FILE_WRITE_TOOLS = new Set([
   'qq_upload_group_file', 'qq_create_file_folder', 'qq_move_group_file',
   'qq_rename_group_file', 'qq_delete_group_file',
+  'qq_delete_file_folder', 'qq_rename_file_folder',
 ])
 
 /** 好感度记账/阶段/仪表盘 → 仅 master 且仅私聊回合。 */
@@ -113,7 +117,7 @@ const AFFECTION_TOOLS = new Set(['qq_set_affection', 'qq_set_stage', 'qq_write_d
 const HOST_FILE_WRITE_TOOLS = new Set(['write', 'edit'])
 
 /** 6d：合并后 `qq_group_file` 的写操作 action 名。 */
-const GROUP_FILE_WRITE_ACTIONS = new Set(['upload', 'mkdir', 'move', 'rename', 'delete'])
+const GROUP_FILE_WRITE_ACTIONS = new Set(['upload', 'mkdir', 'move', 'rename', 'delete', 'delete_folder', 'rename_folder'])
 
 /**
  * 两级匹配：先认现在的工具名，再认 6d 合并后的 `工具名 + action`。
@@ -130,6 +134,7 @@ export function toolActionOf(tool: string, args: Readonly<Record<string, unknown
   if (GROUP_FILE_WRITE_TOOLS.has(tool)) return 'group-file.write'
   if (AFFECTION_TOOLS.has(tool)) return 'affection'
   if (tool === 'qq_memorize_fact') return 'memory.write'
+  if (tool === 'qq_snowluma_admin') return 'snowluma.control'
   if (HOST_FILE_WRITE_TOOLS.has(tool)) return 'workspace.write'
   // ── 6d 合并后的名字（tools.v2 打开时生效；旧面退役前上面那一半不能删） ────
   if (tool === 'qq_group_admin') return groupAdminActionOf(String(args.action ?? ''), args)
@@ -203,6 +208,8 @@ export function decideToolCall(facts: ToolCallFacts): PolicyVerdict {
       return facts.trust === 'master' || facts.trust === 'admin' ? ALLOW : deny(POLICY_REASONS.groupBan)
     case 'group-file.write':
       return facts.trust === 'master' ? ALLOW : deny(POLICY_REASONS.groupFile)
+    case 'snowluma.control':
+      return facts.trust === 'master' ? ALLOW : deny(POLICY_REASONS.snowlumaAdmin)
     case 'affection':
       return facts.trust === 'master' && !facts.isGroupTurn ? ALLOW : deny(POLICY_REASONS.affection)
     case 'memory.write':

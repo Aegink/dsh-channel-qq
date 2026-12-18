@@ -31,6 +31,7 @@ import { peoplePlugin } from './features/people/index.js'
 import { chatlogPlugin } from './features/chatlog/index.js'
 import { socialPlugin } from './features/social/index.js'
 import { capabilitiesPlugin } from './features/capabilities/index.js'
+import { snowlumaPlugin } from './features/snowluma/index.js'
 import { learnPlugin } from './features/learn/index.js'
 import { linksPlugin } from './features/links/index.js'
 import { memePlugin } from './features/meme/index.js'
@@ -74,6 +75,7 @@ export const SECTION_PLUGINS: readonly SubPlugin[] = [
   peoplePlugin,
   socialPlugin,
   capabilitiesPlugin,
+  snowlumaPlugin,
   chatlogPlugin,
   linksPlugin,
   memePlugin,

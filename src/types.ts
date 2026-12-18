@@ -80,4 +80,6 @@ export interface OneBotApiResponse {
   msg?: string
   wording?: string
   echo?: string
+  /** SnowLuma Stream API 标记（`stream-action`）；普通响应没有这个字段。 */
+  stream?: string
 }

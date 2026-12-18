@@ -1,4 +1,4 @@
-/** 群文件：8 个工具。
+/** 群文件：11 个工具。
  *
  * 群文件的列、传、下、改名、移动、删除。
  *
@@ -14,23 +14,78 @@ import { MAX_DOWNLOAD_BYTES } from '../download-limit.js'
 import type { ToolSpec } from '../../adapters/dsh-host/tools.js'
 import type { QQToolDeps } from '../tool-deps.js'
 
-/** `qq_list_group_files` — 列出群文件系统（文件、文件夹、大小、上传者），用于整理群文件。… */
-function qqListGroupFiles(deps: QQToolDeps): ToolSpec {
+/** 日期字符串（YYYY-MM-DD，按北京时间）→ Unix 秒；endOfDay=true 取当天 23:59:59。 */
+function dateBoundSeconds(value: unknown, endOfDay: boolean): number | null {
+  if (value === undefined || value === null || value === '') return null
+  const text = String(value).trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error(`日期格式应为 YYYY-MM-DD（收到 ${text}）`)
+  const start = Date.parse(`${text}T00:00:00+08:00`)
+  if (!Number.isFinite(start)) throw new Error(`无法解析日期：${text}`)
+  return Math.floor(start / 1000) + (endOfDay ? 86_399 : 0)
+}
+
+/** 在插件侧对 SnowLuma 返回的完整列表做过滤/分页（避免 130KB JSON 被宿主截断）。 */
+async function listGroupFiles(deps: QQToolDeps, args: Record<string, unknown>): Promise<unknown> {
   const { api } = deps
+  const raw = args.folderId !== undefined
+    ? await api.getGroupFilesByFolder(Number(args.groupId), String(args.folderId))
+    : await api.getGroupRootFiles(Number(args.groupId))
+  const since = dateBoundSeconds(args.sinceDate, false)
+  const until = dateBoundSeconds(args.untilDate, true)
+  const uploaderRaw = args.senderId === undefined || args.senderId === null ? null : Number(args.senderId)
+  if (uploaderRaw !== null && !Number.isFinite(uploaderRaw)) throw new Error('senderId 应为 QQ 号')
+  const uploader = uploaderRaw
+  const hasQuery = since !== null || until !== null || uploader !== null
+    || args.limit !== undefined || args.offset !== undefined
+  if (!hasQuery) return raw
+  const files = Array.isArray(raw?.files) ? raw.files : []
+  const folders = Array.isArray(raw?.folders) ? raw.folders : []
+  const filtered = files.filter((file) => {
+    if (since !== null || until !== null) {
+      const t = typeof file.upload_time === 'number' ? file.upload_time : 0
+      if (since !== null && t < since) return false
+      if (until !== null && t > until) return false
+    }
+    if (uploader !== null && Number(file.uploader) !== uploader) return false
+    return true
+  })
+  const totalFiles = filtered.length
+  const offsetRaw = args.offset === undefined ? 0 : Number(args.offset)
+  const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.floor(offsetRaw) : 0
+  const limitRaw = args.limit === undefined ? null : Number(args.limit)
+  const limit = limitRaw !== null && Number.isFinite(limitRaw) && limitRaw >= 0 ? Math.floor(limitRaw) : null
+  const paged = limit === null ? filtered.slice(offset) : filtered.slice(offset, offset + limit)
+  return {
+    files: paged,
+    folders,
+    totalFiles,
+    totalFolders: folders.length,
+    offset,
+    ...(limit === null ? {} : { limit }),
+    hasMore: offset + paged.length < totalFiles,
+  }
+}
+
+/** `qq_list_group_files` — 列出群文件系统（文件、文件夹、大小、上传者），可按日期/上传者过滤与分页。… */
+function qqListGroupFiles(deps: QQToolDeps): ToolSpec {
   return {
         name: 'qq_list_group_files',
-        description: '列出群文件系统（文件、文件夹、大小、上传者），用于整理群文件。',
+        description: '列出群文件系统（文件、文件夹、大小、上传者），用于整理群文件。'
+          + '列表很大时用 sinceDate/untilDate/senderId 过滤，或用 limit/offset 分页。',
         parameters: {
           type: 'object',
           properties: {
             groupId: { type: 'number' },
             folderId: { type: 'string', description: '文件夹ID，不填=根目录' },
+            sinceDate: { type: 'string', description: '起始上传日期 YYYY-MM-DD（含，北京时间）' },
+            untilDate: { type: 'string', description: '结束上传日期 YYYY-MM-DD（含，北京时间）' },
+            senderId: { type: 'number', description: '按上传者 QQ 号过滤' },
+            limit: { type: 'number', description: '最多返回多少个文件（默认全部）' },
+            offset: { type: 'number', description: '跳过前面多少个文件（分页用，默认 0）' },
           },
           required: ['groupId'],
         },
-        run: async (args) => args.folderId !== undefined
-          ? api.getGroupFilesByFolder(Number(args.groupId), String(args.folderId))
-          : api.getGroupRootFiles(Number(args.groupId)),
+        run: async (args) => listGroupFiles(deps, args),
       }
 }
 
@@ -174,6 +229,62 @@ function qqDeleteGroupFile(deps: QQToolDeps): ToolSpec {
       }
 }
 
+/** `qq_get_group_file_info` — 群文件数量/容量信息（判断整理/清理紧迫度）。… */
+function qqGetGroupFileInfo(deps: QQToolDeps): ToolSpec {
+  const { api } = deps
+  return {
+        name: 'qq_get_group_file_info',
+        description: '获取群文件系统信息：当前文件数/上限、已用空间/总空间（字节）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupId: { type: 'number' },
+          },
+          required: ['groupId'],
+        },
+        run: async (args) => api.getGroupFileSystemInfo(Number(args.groupId)),
+      }
+}
+
+/** `qq_delete_file_folder` — 删除群文件夹。慎重使用。… */
+function qqDeleteFileFolder(deps: QQToolDeps): ToolSpec {
+  const { api } = deps
+  return {
+        name: 'qq_delete_file_folder',
+        description: '删除群文件夹。慎重使用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupId: { type: 'number' },
+            folderId: { type: 'string', description: '文件夹ID（来自文件列表）' },
+          },
+          required: ['groupId', 'folderId'],
+        },
+        run: async (args) => api.deleteGroupFileFolder(Number(args.groupId), String(args.folderId)),
+      }
+}
+
+/** `qq_rename_file_folder` — 重命名群文件夹。… */
+function qqRenameFileFolder(deps: QQToolDeps): ToolSpec {
+  const { api } = deps
+  return {
+        name: 'qq_rename_file_folder',
+        description: '重命名群文件夹。',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupId: { type: 'number' },
+            folderId: { type: 'string', description: '文件夹ID（来自文件列表）' },
+            newName: { type: 'string', description: '新文件夹名' },
+          },
+          required: ['groupId', 'folderId', 'newName'],
+        },
+        run: async (args) => api.renameGroupFileFolder(
+          Number(args.groupId), String(args.folderId), String(args.newName),
+        ),
+      }
+}
+
 /** `qq_get_file_url` — 拿私聊/群文件的下载链接（fileId 来自文件消息或群文件列表）。… */
 function qqGetFileUrl(deps: QQToolDeps): ToolSpec {
   const { api } = deps
@@ -195,12 +306,15 @@ function qqGetFileUrl(deps: QQToolDeps): ToolSpec {
 export function groupFilesTools(deps: QQToolDeps): ToolSpec[] {
   return [
     qqListGroupFiles(deps),
+    qqGetGroupFileInfo(deps),
     qqUploadGroupFile(deps),
     qqDownloadGroupFile(deps),
     qqCreateFileFolder(deps),
     qqMoveGroupFile(deps),
     qqRenameGroupFile(deps),
     qqDeleteGroupFile(deps),
+    qqDeleteFileFolder(deps),
+    qqRenameFileFolder(deps),
     qqGetFileUrl(deps),
   ]
 }

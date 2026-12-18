@@ -50,15 +50,18 @@ export const GROUP_ADMIN_FACE: Face = {
 
 export const GROUP_FILE_FACE: Face = {
   name: 'qq_group_file',
-  description: '群文件管理：列出（list）、上传（upload）、下载到工作区（download）、新建文件夹（mkdir）、移动（move）、重命名（rename）、删除（delete）。写操作（上传/建夹/移动/改名/删除）只有主人的回合能执行。',
+  description: '群文件管理：列出（list，可按日期/上传者过滤与分页）、容量信息（info）、上传（upload）、下载到工作区（download）、新建文件夹（mkdir）、移动（move）、重命名（rename）、删除文件（delete）、删除文件夹（delete_folder）、重命名文件夹（rename_folder）。写操作（上传/建夹/移动/改名/删除/删文件夹/改文件夹名）只有主人的回合能执行。',
   branches: [
-    { action: 'list', legacy: 'qq_list_group_files', required: ['groupId'], optional: ['folderId'] },
+    { action: 'list', legacy: 'qq_list_group_files', required: ['groupId'], optional: ['folderId', 'sinceDate', 'untilDate', 'senderId', 'limit', 'offset'] },
+    { action: 'info', legacy: 'qq_get_group_file_info', required: ['groupId'] },
     { action: 'upload', legacy: 'qq_upload_group_file', required: ['groupId', 'file'], optional: ['name', 'folderId'] },
     { action: 'download', legacy: 'qq_download_group_file', required: ['groupId', 'fileId'], optional: ['saveAs'] },
     { action: 'mkdir', legacy: 'qq_create_file_folder', required: ['groupId', 'folderName'], optional: ['parentId'] },
     { action: 'move', legacy: 'qq_move_group_file', required: ['groupId', 'fileId', 'currentParentDirectory', 'targetParentDirectory'] },
     { action: 'rename', legacy: 'qq_rename_group_file', required: ['groupId', 'fileId', 'currentParentDirectory', 'newName'] },
     { action: 'delete', legacy: 'qq_delete_group_file', required: ['groupId', 'fileId'] },
+    { action: 'delete_folder', legacy: 'qq_delete_file_folder', required: ['groupId', 'folderId'] },
+    { action: 'rename_folder', legacy: 'qq_rename_file_folder', required: ['groupId', 'folderId', 'newName'] },
   ],
 }
 

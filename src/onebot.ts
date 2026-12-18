@@ -17,6 +17,8 @@ interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+  /** 流式动作：收齐所有 mid-frame，直到终帧（data.type=response/error）。 */
+  frames?: unknown[]
 }
 
 /** Port parsed from a ws://…:port URL (reverse mode binds it; forward mode dials it). */
@@ -111,16 +113,7 @@ export class OneBotClient extends EventEmitter {
 
   /** One OneBot API call; resolves with `data` on ok, rejects on failure or timeout. */
   async call(action: string, params: Record<string, unknown> = {}, timeoutMs = 30_000): Promise<unknown> {
-    // Brief reconnect grace: a dropped socket usually comes back within a few
-    // seconds (NapCat re-dials the reverse server). Wait up to 12s instead of
-    // failing the agent's action on the first blip.
-    if (!this.isConnected()) {
-      const deadline = Date.now() + 12_000
-      while (!this.isConnected() && Date.now() < deadline && !this.closed) {
-        await new Promise((resolve) => setTimeout(resolve, 500))
-      }
-    }
-    if (!this.isConnected()) throw new Error(`QQ not connected (action ${action} dropped)`)
+    await this.waitConnected(action)
     const echo = `dsh-qq-${Date.now()}-${this.echoSeq++}`
     const payload: OneBotActionPayload = { action, params, echo }
     return new Promise((resolve, reject) => {
@@ -133,6 +126,37 @@ export class OneBotClient extends EventEmitter {
     })
   }
 
+  /** Multi-frame Stream API action (SnowLuma stream-action): resolves with all data frames on terminal frame. */
+  async callStream(action: string, params: Record<string, unknown> = {}, timeoutMs = 60_000): Promise<unknown[]> {
+    await this.waitConnected(action)
+    const echo = `dsh-qq-${Date.now()}-${this.echoSeq++}`
+    const payload: OneBotActionPayload = { action, params, echo }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(echo)
+        reject(new Error(`QQ API ${action} timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+      const frames: unknown[] = []
+      this.pending.set(echo, {
+        resolve: (value) => resolve(value as unknown[]),
+        reject,
+        timer,
+        frames,
+      })
+      this.ws!.send(JSON.stringify(payload))
+    })
+  }
+
+  /** Brief reconnect grace: a dropped socket usually comes back within a few seconds (up to 12s). */
+  private async waitConnected(action: string): Promise<void> {
+    if (this.isConnected()) return
+    const deadline = Date.now() + 12_000
+    while (!this.isConnected() && Date.now() < deadline && !this.closed) {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    if (!this.isConnected()) throw new Error(`QQ not connected (action ${action} dropped)`)
+  }
+
   private handleFrame(raw: string): void {
     let parsed: unknown
     try {
@@ -143,6 +167,22 @@ export class OneBotClient extends EventEmitter {
     const payload = parsed as Partial<OneBotApiResponse> & Partial<OneBotEvent>
     if (typeof payload.echo === 'string' && this.pending.has(payload.echo)) {
       const entry = this.pending.get(payload.echo)!
+      if (entry.frames !== undefined) {
+        entry.frames.push(payload.data)
+        const data = payload.data as { type?: unknown } | null | undefined
+        const terminal = typeof data === 'object' && data !== null && (data.type === 'response' || data.type === 'error')
+        const failed = payload.status === 'failed' || (typeof payload.retcode === 'number' && payload.retcode !== 0)
+        if (failed) {
+          this.pending.delete(payload.echo)
+          clearTimeout(entry.timer)
+          entry.reject(new Error(`QQ API failed: ${payload.msg ?? payload.wording ?? `retcode ${payload.retcode}`}`))
+        } else if (terminal) {
+          this.pending.delete(payload.echo)
+          clearTimeout(entry.timer)
+          entry.resolve(entry.frames)
+        }
+        return
+      }
       this.pending.delete(payload.echo)
       clearTimeout(entry.timer)
       if (payload.status === 'ok' || payload.retcode === 0) entry.resolve(payload.data)

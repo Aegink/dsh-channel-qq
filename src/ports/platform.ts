@@ -83,7 +83,7 @@ export interface ForwardNode {
   }
 }
 
-/** 一条群/好友文件记录。 */
+/** 一条群/好友文件记录（SnowLuma 的 snake_case 形状）。 */
 export interface FileEntry {
   file_id?: string
   file_name?: string
@@ -92,10 +92,27 @@ export interface FileEntry {
   folder_id?: string
   file_url?: string
   upload_time?: number
+  uploader?: number
+  uploader_name?: string
+  /** 文件夹条目 */
+  folder_name?: string
+  total_file_count?: number
+  create_time?: number
+  last_upload_time?: number
+  last_uploader?: number
+  last_uploader_name?: string
 }
 
 export interface FileUrl {
   url?: string
+}
+
+/** 群文件容量与数量信息（SnowLuma `get_group_file_system_info`）。 */
+export interface GroupFileSystemInfo {
+  file_count?: number
+  limit_count?: number
+  used_space?: number
+  total_space?: number
 }
 
 export interface EssenceEntry {
@@ -111,13 +128,29 @@ export interface EssenceEntry {
 export interface RecordFile {
   file?: string
   url?: string
+  file_size?: string | number
+  file_name?: string
+  /** `out_format` 指定时 SnowLuma 会把转码结果放在这里（`convertRecord`）。 */
+  base64?: string
+  out_format?: string
 }
 
-/** 合并转发展开后的一条。 */
+/** 合并转发展开后的一条（SnowLuma 给 OneBot 消息事件形状，NapCat 可能给 `content`）。 */
 export interface ForwardMsgItem {
   readonly content?: unknown
+  readonly message?: OneBotMessage
+  readonly raw_message?: string
   readonly sender?: { readonly user_id?: number; readonly nickname?: string; readonly card?: string }
   readonly time?: number
+}
+
+/** 账号收藏表情详情（SnowLuma `fetch_custom_face_detail`）。 */
+export interface CustomFaceDetail {
+  readonly emoji_id?: string
+  readonly resId?: string
+  readonly md5?: string
+  readonly url?: string
+  readonly desc?: string
 }
 
 export interface ForwardMsgBody {
@@ -185,9 +218,15 @@ export interface QQApi {
   setDiyOnlineStatus(faceId: number, content: string): Promise<ActionAck>
   /** 对群消息贴/撤一个表情回应。 */
   setGroupReaction(groupId: number, messageId: number, emojiId: string, remove?: boolean): Promise<ActionAck>
-  /** 自定义表情：列表与发送（SnowLuma 无"上传自定义表情"接口）。 */
-  fetchCustomFace(count?: number): Promise<{ faces?: Array<{ emoji_id?: string; emoji_name?: string; url?: string }> }>
-  sendCustomFace(fileId: string, isGroup: boolean, target: number): Promise<ActionAck>
+  /** 自定义表情：列表（emoji_id/md5/url/desc）、发送与管理（SnowLuma 收藏表情）。 */
+  fetchCustomFace(count?: number): Promise<CustomFaceDetail[]>
+  /** 发送收藏表情：`emojiId` 必须是已收藏表情的完整 ID 或 32 位 MD5。 */
+  sendCustomFace(emojiId: string, isGroup: boolean, target: number, replyTo?: number): Promise<ActionAck>
+  /** 把本地图片加入账号收藏表情（SnowLuma `add_custom_face`），返回新 emoji_id。 */
+  addCustomFace(file: string): Promise<{ emoji_id?: string }>
+  deleteCustomFace(emojiId: string): Promise<ActionAck>
+  modifyCustomFace(emojiId: string, desc: string): Promise<ActionAck>
+  moveCustomFaceToFront(emojiId: string): Promise<ActionAck>
   /** 群荣誉（龙王/群聊之火/活跃新秀…）与 @ 全体剩余额度。 */
   getGroupHonorInfo(groupId: number, type?: string): Promise<GroupHonorInfo>
   getGroupAtAllRemain(groupId: number): Promise<{ can_at_all?: boolean; remain_at_all_count_for_group?: number; remain_at_all_count_for_uin?: number }>
@@ -208,6 +247,16 @@ export interface QQApi {
    * 走的是同一条协议链路，能落在地上就说明这条链路还活着。
    */
   getStatus(): Promise<{ online?: boolean; good?: boolean }>
+  /**
+   * 直接调用任意 SnowLuma 原生 action（全量动作桥用）。
+   *
+   * 参数与返回形状由 SnowLuma 2.0.3 schema 校验；业务层不要直接拼字符串动作名
+   * （R5），统一经 features/snowluma 的目录与工具入口，参数目录见
+   * adapters/onebot/snowluma-catalog.ts。
+   */
+  invokeSnowluma(action: string, params?: Record<string, unknown>): Promise<unknown>
+  /** Stream API（SnowLuma stream-action）：收齐所有帧（直到终帧）后返回 data 帧数组。 */
+  invokeSnowlumaStream(action: string, params?: Record<string, unknown>): Promise<unknown[]>
 
   // ── 交互提示（A1）────────────────────────────────────────────────────
   /**
@@ -259,11 +308,13 @@ export interface QQApi {
   // ── 群文件 ────────────────────────────────────────────────────────────
   getGroupRootFiles(groupId: number): Promise<{ files?: FileEntry[]; folders?: FileEntry[] }>
   getGroupFilesByFolder(groupId: number, folderId: string): Promise<{ files?: FileEntry[]; folders?: FileEntry[] }>
+  /** 群文件数量上限与空间占用（SnowLuma `get_group_file_system_info`）。 */
+  getGroupFileSystemInfo(groupId: number): Promise<GroupFileSystemInfo>
   getGroupFileUrl(groupId: number, fileId: string, busid?: number): Promise<FileUrl>
   uploadGroupFile(groupId: number, file: string, name: string, folderId?: string): Promise<ActionAck>
   /** `parentId` 省略即根目录（线上传的是字符串 `/`）。 */
   createGroupFileFolder(groupId: number, folderName: string, parentId?: string): Promise<ActionAck>
-  /** 移动群文件：NapCat 要**当前**与**目标**两个目录，只给目标是不够的。 */
+  /** 移动群文件：SnowLuma 用 parent/target_directory，NapCat 用 current_parent/target_parent_directory。 */
   moveGroupFile(
     groupId: number, fileId: string, currentParentDirectory: string, targetParentDirectory: string,
   ): Promise<ActionAck>
@@ -272,6 +323,8 @@ export interface QQApi {
     groupId: number, fileId: string, currentParentDirectory: string, newName: string,
   ): Promise<ActionAck>
   deleteGroupFile(groupId: number, fileId: string): Promise<ActionAck>
+  deleteGroupFileFolder(groupId: number, folderId: string): Promise<ActionAck>
+  renameGroupFileFolder(groupId: number, folderId: string, newName: string): Promise<ActionAck>
 
   // ── 私聊文件 ──────────────────────────────────────────────────────────
   getPrivateFileUrl(fileId: string): Promise<FileUrl>

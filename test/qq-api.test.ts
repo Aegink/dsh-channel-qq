@@ -24,6 +24,22 @@ function recorder(data: unknown = {}) {
       // 与 OneBotClient 一致：成功时给的是 data 本身。
       return data
     },
+    async callStream(action: string, params: Record<string, unknown> = {}) {
+      calls.push({ action, params })
+      return [data]
+    },
+  } as never)
+  return { api, calls }
+}
+
+/** 记录每一次 wire 调用，并按 action 回不同的 `data`。 */
+function recorderBy(responses: Record<string, unknown>) {
+  const calls: Array<{ action: string; params: Record<string, unknown> }> = []
+  const api = createQQApi({
+    async call(action: string, params: Record<string, unknown> = {}) {
+      calls.push({ action, params })
+      return responses[action] ?? {}
+    },
   } as never)
   return { api, calls }
 }
@@ -62,13 +78,23 @@ test('消息类动作的参数形状', async () => {
   })
 })
 
-test('get_record：out_format 只在给定时才出现', async () => {
-  assert.deepEqual(await wireOf((a) => a.getRecord(7)), {
-    action: 'get_record', params: { message_id: 7 },
+test('get_record：先用 get_msg 找语音段的 file；out_format 只在给定时才出现', async () => {
+  const msg = { message: [{ type: 'record', data: { file: '514c.amr' } }] }
+  const first = recorderBy({ get_msg: msg, get_record: {} })
+  await first.api.getRecord(7)
+  assert.deepEqual(first.calls, [
+    { action: 'get_msg', params: { message_id: 7 } },
+    { action: 'get_record', params: { file: '514c.amr' } },
+  ])
+  const second = recorderBy({ get_msg: msg, get_record: {} })
+  await second.api.getRecord(7, 'amr')
+  assert.deepEqual(second.calls[1], {
+    action: 'get_record', params: { file: '514c.amr', out_format: 'amr' },
   })
-  assert.deepEqual(await wireOf((a) => a.getRecord(7, 'amr')), {
-    action: 'get_record', params: { message_id: 7, out_format: 'amr' },
-  })
+  // 找不到语音段 / get_msg 失败时退回 message_id（NapCat 风格实现可直接用）。
+  const fallback = recorderBy({ get_msg: {}, get_record: {} })
+  await fallback.api.getRecord(8)
+  assert.deepEqual(fallback.calls[1], { action: 'get_record', params: { message_id: 8 } })
 })
 
 test('send_like 只转发，不钳制上限（clamp 是 tools.ts 的业务规则）', async () => {
@@ -134,6 +160,9 @@ test('群文件动作：这几个最容易写错，逐条钉住', async () => {
   assert.deepEqual(await wireOf((a) => a.getGroupFilesByFolder(123, 'fld')), {
     action: 'get_group_files_by_folder', params: { group_id: 123, folder_id: 'fld' },
   })
+  assert.deepEqual(await wireOf((a) => a.getGroupFileSystemInfo(123)), {
+    action: 'get_group_file_system_info', params: { group_id: 123 },
+  })
   assert.deepEqual(await wireOf((a) => a.getGroupFileUrl(123, 'fid')), {
     action: 'get_group_file_url', params: { group_id: 123, file_id: 'fid' },
   })
@@ -144,14 +173,19 @@ test('群文件动作：这几个最容易写错，逐条钉住', async () => {
   assert.deepEqual(await wireOf((a) => a.uploadGroupFile(123, '/tmp/a.txt', 'a.txt', 'fld')), {
     action: 'upload_group_file', params: { group_id: 123, file: '/tmp/a.txt', name: 'a.txt', folder_id: 'fld' },
   })
-  // 建文件夹的键名是 folder_name，parent_id 省略时传 '/'
+  // SnowLuma 要 name，NapCat 要 folder_name：两套键同时带，SnowLuma 忽略多余的。
   assert.deepEqual(await wireOf((a) => a.createGroupFileFolder(123, '新目录')), {
-    action: 'create_group_file_folder', params: { group_id: 123, folder_name: '新目录', parent_id: '/' },
+    action: 'create_group_file_folder',
+    params: { group_id: 123, name: '新目录', folder_name: '新目录', parent_id: '/' },
   })
-  // 移动 / 重命名都要带「当前目录」，且 id 传字符串
+  // SnowLuma 要 parent_directory/target_directory，NapCat 要 current_/target_parent_directory。
   assert.deepEqual(await wireOf((a) => a.moveGroupFile(123, 'fid', '/', '/sub')), {
     action: 'move_group_file',
-    params: { group_id: '123', file_id: 'fid', current_parent_directory: '/', target_parent_directory: '/sub' },
+    params: {
+      group_id: '123', file_id: 'fid',
+      parent_directory: '/', target_directory: '/sub',
+      current_parent_directory: '/', target_parent_directory: '/sub',
+    },
   })
   assert.deepEqual(await wireOf((a) => a.renameGroupFile(123, 'fid', '/', '新名.txt')), {
     action: 'rename_group_file',
@@ -159,6 +193,13 @@ test('群文件动作：这几个最容易写错，逐条钉住', async () => {
   })
   assert.deepEqual(await wireOf((a) => a.deleteGroupFile(123, 'fid')), {
     action: 'delete_group_file', params: { group_id: 123, file_id: 'fid' },
+  })
+  assert.deepEqual(await wireOf((a) => a.deleteGroupFileFolder(123, 'fld')), {
+    action: 'delete_group_file_folder', params: { group_id: 123, folder_id: 'fld' },
+  })
+  assert.deepEqual(await wireOf((a) => a.renameGroupFileFolder(123, 'fld', '新名')), {
+    action: 'rename_group_file_folder',
+    params: { group_id: 123, folder_id: 'fld', new_folder_name: '新名', name: '新名' },
   })
 })
 
@@ -194,9 +235,58 @@ test('交互提示：输入状态与表情回应的 wire 形状', async () => {
   })
 })
 
+test('SnowLuma 2.0.3 原生字段：DIY 状态 / 表情回应 / 自定义表情管理', async () => {
+  assert.deepEqual(await wireOf((a) => a.setDiyOnlineStatus(21, '听歌中')), {
+    action: 'set_diy_online_status',
+    params: { face_id: 21, face_type: 1, wording: '听歌中', content: '听歌中' },
+  })
+  assert.deepEqual(await wireOf((a) => a.setGroupReaction(123, 33, '76')), {
+    action: 'set_group_reaction',
+    params: { group_id: 123, message_id: 33, code: '76', is_set: true, emoji_id: '76', set: true },
+  })
+  assert.deepEqual(await wireOf((a) => a.setGroupReaction(123, 33, '76', true)), {
+    action: 'set_group_reaction',
+    params: { group_id: 123, message_id: 33, code: '76', is_set: false, emoji_id: '76', set: false },
+  })
+  assert.deepEqual(await wireOf((a) => a.fetchCustomFace(60)), {
+    action: 'fetch_custom_face_detail', params: { count: 60 },
+  })
+  assert.deepEqual(await wireOf((a) => a.fetchCustomFace()), {
+    action: 'fetch_custom_face_detail', params: {},
+  })
+  assert.deepEqual(await wireOf((a) => a.sendCustomFace('abcd', true, 123)), {
+    action: 'send_custom_face', params: { emoji_id: 'abcd', group_id: 123 },
+  })
+  assert.deepEqual(await wireOf((a) => a.sendCustomFace('abcd', false, 456)), {
+    action: 'send_custom_face', params: { emoji_id: 'abcd', user_id: 456 },
+  })
+  assert.deepEqual(await wireOf((a) => a.addCustomFace('base64://eA==')), {
+    action: 'add_custom_face', params: { file: 'base64://eA==' },
+  })
+  assert.deepEqual(await wireOf((a) => a.deleteCustomFace('abcd')), {
+    action: 'delete_custom_face', params: { emoji_id: 'abcd' },
+  })
+  assert.deepEqual(await wireOf((a) => a.modifyCustomFace('abcd', '备注')), {
+    action: 'modify_custom_face', params: { emoji_id: 'abcd', desc: '备注' },
+  })
+  assert.deepEqual(await wireOf((a) => a.moveCustomFaceToFront('abcd')), {
+    action: 'move_custom_face_to_front', params: { emoji_id: 'abcd' },
+  })
+})
+
+test('单向好友：SnowLuma 返回数组，门面归一成 { list }', async () => {
+  const { api } = recorder([{ uint64_uin: '123', nickname: '甲' }, { user_id: 456 }])
+  assert.deepEqual(await api.getUnidirectionalFriendList(), {
+    list: [{ user_id: 123, nickname: '甲' }, { user_id: 456 }],
+  })
+})
+
 test('合并转发与登录信息：wire 形状', async () => {
   const nodes = [{ type: 'node' as const, data: { user_id: 1, nickname: '诺诺', content: [{ type: 'text' as const, data: { text: 'hi' } }] } }]
   assert.deepEqual(await wireOf((a) => a.getLoginInfo()), { action: 'get_login_info', params: {} })
+  assert.deepEqual(await wireOf((a) => a.getForwardMsg('fwd-1')), {
+    action: 'get_forward_msg', params: { id: 'fwd-1', message_id: 'fwd-1' },
+  })
   assert.deepEqual(await wireOf((a) => a.sendGroupForward(123, nodes)), {
     action: 'send_group_forward_msg', params: { group_id: 123, messages: nodes },
   })
@@ -227,11 +317,23 @@ test('sendTo：一个三元收口成一个方法，两个方向都钉住', async
   })
 })
 
-/** 门面上的全部方法名（消息 10 + 交互 9 + 群 13 + 文件 10 + 语音 3 = 45 个，对应 44 个动作）。 */
+test('全量动作桥 invokeSnowluma：动作名与参数原样透传', async () => {
+  assert.deepEqual(await wireOf((a) => a.invokeSnowluma('get_group_honor_info', { group_id: 123 })), {
+    action: 'get_group_honor_info', params: { group_id: 123 },
+  })
+  assert.deepEqual(await wireOf((a) => a.invokeSnowluma('get_status')), {
+    action: 'get_status', params: {},
+  })
+  const stream = recorder()
+  await stream.api.invokeSnowlumaStream('download_file_stream', { file: '/stream/a.txt' })
+  assert.deepEqual(stream.calls, [{ action: 'download_file_stream', params: { file: '/stream/a.txt' } }])
+})
+
+/** 门面上的全部方法名。 */
 const ALL_METHODS = [
   'canSendRecord', 'createGroupFileFolder', 'deleteEssence', 'deleteGroupFile', 'deleteMessage',
   'getAiRecord', 'getEssenceList', 'getFile', 'getFriendList', 'getGroupFileUrl',
-  'getGroupFilesByFolder', 'getGroupInfo', 'getGroupList', 'getGroupMemberInfo', 'getStatus',
+  'getGroupFilesByFolder', 'getGroupFileSystemInfo', 'getGroupInfo', 'getGroupList', 'getGroupMemberInfo', 'getStatus',
   'getGroupRootFiles', 'getImage', 'getMessage', 'getPrivateFileUrl', 'getRecord', 'groupPoke',
   'moveGroupFile', 'renameGroupFile', 'sendGroupAiRecord', 'sendGroupMessage', 'sendLike',
   'setInputStatus', 'setMessageEmojiLike', 'getLoginInfo', 'sendGroupForward', 'sendPrivateForward',
@@ -242,9 +344,12 @@ const ALL_METHODS = [
   'getForwardMsg', 'getStrangerInfo', 'setOnlineStatus', 'setDiyOnlineStatus', 'setGroupReaction',
   'fetchCustomFace', 'sendCustomFace', 'getGroupHonorInfo', 'getGroupAtAllRemain',
   'setFriendAddRequest', 'setGroupAddRequest', 'getUnidirectionalFriendList', 'checkUrlSafely',
+  // 2026-12-18 SnowLuma 2.0.3 全量对账：群文件夹/容量信息、收藏表情管理、全量动作桥。
+  'deleteGroupFileFolder', 'renameGroupFileFolder', 'addCustomFace', 'deleteCustomFace',
+  'modifyCustomFace', 'moveCustomFaceToFront', 'invokeSnowluma', 'invokeSnowlumaStream',
 ].sort()
 
-test('门面就是这张表：57 个动作 / 58 个方法，多一个少一个都失败', async () => {
+test('门面就是这张表：67 个方法，多一个少一个都失败', async () => {
   const { api } = recorder()
   // 这一条防的是"加了方法但没在这组用例里钉住 wire 形状"——
   // 上一组用例按动作逐个断言参数，方法名在这条里对齐。

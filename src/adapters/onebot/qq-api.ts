@@ -27,45 +27,50 @@
  */
 
 import type { OneBotClient } from '../../onebot.js'
+import { fileActions } from './qq-files.js'
 import type {
-  ActionAck, EssenceEntry, FileEntry, FileUrl, FetchedMessage, ForwardNode, FriendInfo,
+  ActionAck, CustomFaceDetail, EssenceEntry, FetchedMessage, ForwardNode, FriendInfo,
   ForwardMsgBody, GroupHonorInfo, GroupInfo, GroupMemberInfo, ImageFile, LoginInfo, QQApi, RecordFile, SendResult, StrangerInfo,
 } from '../../ports/platform.js'
 
 // 类型从端口转发出来，调用方既可以 import 端口，也可以继续从这里拿。
 export type {
-  ActionAck, EssenceEntry, FileEntry, FileUrl, FetchedMessage, ForwardNode, FriendInfo,
-  GroupInfo, GroupMemberInfo, ImageFile, LoginInfo, QQApi, RecordFile, SendResult,
+  ActionAck, CustomFaceDetail, EssenceEntry, FetchedMessage, ForwardNode, FriendInfo,
+  GroupHonorInfo, GroupInfo, GroupMemberInfo, ImageFile, LoginInfo, QQApi, RecordFile, SendResult,
 }
+export type { FileEntry, FileUrl, GroupFileSystemInfo } from '../../ports/platform.js'
 
 /** 把字符串动作名与松散参数收敛到一个地方。 */
 
 /** 统一转发的签名；超时与错误语义与 `OneBotClient.call` 一致。 */
 type Call = <T>(action: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
 
-type MessageSlice = Pick<
+type BasicMessageSlice = Pick<
   QQApi,
   | 'sendGroupMessage' | 'sendPrivateMessage' | 'sendTo' | 'getMessage' | 'deleteMessage'
-  | 'getImage' | 'getRecord' | 'getFile' | 'getForwardMsg' | 'getStrangerInfo'
-  | 'setOnlineStatus' | 'setDiyOnlineStatus' | 'setGroupReaction'
-  | 'fetchCustomFace' | 'sendCustomFace'
-  | 'getGroupHonorInfo' | 'getGroupAtAllRemain'
-  | 'setFriendAddRequest' | 'setGroupAddRequest' | 'getUnidirectionalFriendList'
-  | 'checkUrlSafely' | 'sendLike' | 'getStatus'
+  | 'getImage' | 'getRecord' | 'getFile' | 'getForwardMsg' | 'getStrangerInfo' | 'invokeSnowluma'
 >
+type CustomFaceSlice = Pick<
+  QQApi,
+  | 'fetchCustomFace' | 'sendCustomFace' | 'addCustomFace' | 'deleteCustomFace'
+  | 'modifyCustomFace' | 'moveCustomFaceToFront'
+>
+type PresenceSlice = Pick<
+  QQApi,
+  | 'setOnlineStatus' | 'setDiyOnlineStatus' | 'setGroupReaction'
+  | 'getGroupHonorInfo' | 'getGroupAtAllRemain' | 'sendLike' | 'getStatus'
+>
+type SocialRequestSlice = Pick<
+  QQApi,
+  | 'setFriendAddRequest' | 'setGroupAddRequest' | 'getUnidirectionalFriendList' | 'checkUrlSafely'
+>
+type MessageSlice = BasicMessageSlice & CustomFaceSlice & PresenceSlice & SocialRequestSlice
 
 type GroupSlice = Pick<
   QQApi,
   | 'getGroupList' | 'getGroupInfo' | 'getGroupMemberInfo' | 'getFriendList' | 'groupPoke' | 'setGroupCard'
   | 'setGroupBan' | 'setGroupKick' | 'setGroupWholeBan' | 'setGroupAdmin'
   | 'setEssence' | 'deleteEssence' | 'getEssenceList'
->
-
-type FileSlice = Pick<
-  QQApi,
-  | 'getGroupRootFiles' | 'getGroupFilesByFolder' | 'getGroupFileUrl' | 'uploadGroupFile'
-  | 'createGroupFileFolder' | 'moveGroupFile' | 'renameGroupFile' | 'deleteGroupFile'
-  | 'getPrivateFileUrl' | 'uploadPrivateFile'
 >
 
 type VoiceSlice = Pick<QQApi, 'canSendRecord' | 'getAiRecord' | 'sendGroupAiRecord'>
@@ -78,7 +83,7 @@ type InteractionSlice = Pick<
 >
 
 /** 消息收发与"取一个东西"。 */
-function messageActions(call: Call): MessageSlice {
+function basicMessageActions(call: Call): BasicMessageSlice {
   return {
     sendGroupMessage: (groupId, message) => call<SendResult>('send_group_msg', { group_id: groupId, message }),
     sendPrivateMessage: (userId, message) => call<SendResult>('send_private_msg', { user_id: userId, message }),
@@ -88,47 +93,120 @@ function messageActions(call: Call): MessageSlice {
     getMessage: (messageId) => call<FetchedMessage>('get_msg', { message_id: messageId }, 8_000),
     deleteMessage: (messageId) => call<ActionAck>('delete_msg', { message_id: messageId }),
     getImage: (file) => call<ImageFile>('get_image', { file }, 15_000),
-    getRecord: (messageId, outFormat) => call<RecordFile>(
-      'get_record',
-      { message_id: messageId, ...(outFormat === undefined ? {} : { out_format: outFormat }) },
-      30_000,
-    ),
+    // SnowLuma 2.0.3 的 get_record 只认 file/file_id；先从 get_msg 里取出语音段的 file
+    // 再调 get_record。找不到时仍发 message_id 兜底（NapCat 风格实现可直接用）。
+    getRecord: async (messageId, outFormat) => {
+      let file = ''
+      try {
+        const msg = await call<FetchedMessage>('get_msg', { message_id: messageId }, 8_000)
+        for (const seg of Array.isArray(msg?.message) ? msg.message : []) {
+          if (seg?.type !== 'record') continue
+          const data = (seg.data ?? {}) as { file?: unknown; file_id?: unknown }
+          const candidate = typeof data.file === 'string' ? data.file : typeof data.file_id === 'string' ? data.file_id : ''
+          if (candidate !== '') { file = candidate; break }
+        }
+      } catch {
+        // 让 get_record 自己报出原始错误，而不是把 get_msg 的失败吞成另一种形状。
+      }
+      return call<RecordFile>(
+        'get_record',
+        {
+          ...(file === '' ? { message_id: messageId } : { file }),
+          ...(outFormat === undefined ? {} : { out_format: outFormat }),
+        },
+        30_000,
+      )
+    },
     getFile: (fileId) => call<RecordFile>('get_file', { file_id: fileId }, 20_000),
-    // ── 合并转发 / 社交 / 人格化 / 群运营 / 安检（2026-10-25 能力审计后接入）──
-    getForwardMsg: (forwardId) => call<ForwardMsgBody>('get_forward_msg', { message_id: forwardId }, 15_000),
+    // SnowLuma 优先认 id（容器 id 常为 base64 串，不是数字 message_id）；两者都带给兼容实现。
+    getForwardMsg: (forwardId) => call<ForwardMsgBody>('get_forward_msg', { id: forwardId, message_id: forwardId }, 15_000),
     getStrangerInfo: (userId) => call<StrangerInfo>('get_stranger_info', { user_id: userId }, 10_000),
+    // 全量动作桥：动作名来自 snowluma-catalog 的数据，参数由 SnowLuma schema 校验。
+    invokeSnowluma: (action, params) => call<unknown>(action, params ?? {}, 120_000),
+  }
+}
+
+/** 收藏表情（SnowLuma 2.0.3：详情列表 + emoji_id/MD5 发送 + 增删改）。 */
+function customFaceActions(call: Call): CustomFaceSlice {
+  return {
+    // SnowLuma 的 fetch_custom_face 返回字符串数组；详情用 fetch_custom_face_detail。
+    fetchCustomFace: (count) => call<CustomFaceDetail[]>(
+      'fetch_custom_face_detail', count === undefined ? {} : { count },
+    ),
+    sendCustomFace: (emojiId, isGroup, target, replyTo) => call<ActionAck>('send_custom_face', {
+      emoji_id: emojiId,
+      ...(isGroup ? { group_id: target } : { user_id: target }),
+      ...(replyTo === undefined ? {} : { reply_to: replyTo }),
+    }),
+    addCustomFace: (file) => call<{ emoji_id?: string }>('add_custom_face', { file }, 60_000),
+    deleteCustomFace: (emojiId) => call<ActionAck>('delete_custom_face', { emoji_id: emojiId }),
+    modifyCustomFace: (emojiId, desc) => call<ActionAck>('modify_custom_face', { emoji_id: emojiId, desc }),
+    moveCustomFaceToFront: (emojiId) => call<ActionAck>('move_custom_face_to_front', { emoji_id: emojiId }),
+  }
+}
+
+/** 在线状态、表情回应、群荣誉、点赞与健康探针。 */
+function presenceActions(call: Call): PresenceSlice {
+  return {
     setOnlineStatus: (status) => call<ActionAck>('set_online_status', { status }),
-    setDiyOnlineStatus: (faceId, content) => call<ActionAck>('set_diy_online_status', { face_id: faceId, content }),
+    // SnowLuma 2.0.3 读 wording/face_type（content 是旧字段名，保留给兼容实现）。
+    setDiyOnlineStatus: (faceId, content) => call<ActionAck>(
+      'set_diy_online_status', { face_id: faceId, face_type: 1, wording: content, content },
+    ),
+    // SnowLuma 2.0.3 读 code/is_set（emoji_id/set 是另一套别名，保留给兼容实现）。
     setGroupReaction: (groupId, messageId, emojiId, remove) => call<ActionAck>(
       'set_group_reaction',
-      { group_id: groupId, message_id: messageId, emoji_id: emojiId, ...(remove === undefined ? {} : { set: !remove }) },
+      {
+        group_id: groupId,
+        message_id: messageId,
+        code: emojiId,
+        is_set: remove !== true,
+        emoji_id: emojiId,
+        set: remove !== true,
+      },
     ),
-    fetchCustomFace: (count) => call<{ faces?: Array<{ emoji_id?: string; emoji_name?: string; url?: string }> }>(
-      'fetch_custom_face', ...(count === undefined ? [{}] : [{ count }]),
-    ),
-    sendCustomFace: (fileId, isGroup, target) => call<ActionAck>(isGroup
-      ? 'send_custom_face'
-      : 'send_custom_face', isGroup ? { group_id: target, file: fileId } : { user_id: target, file: fileId }),
     getGroupHonorInfo: (groupId, type) => call<GroupHonorInfo>(
       'get_group_honor_info', { group_id: groupId, ...(type === undefined ? {} : { type }) },
     ),
     getGroupAtAllRemain: (groupId) => call<{ can_at_all?: boolean; remain_at_all_count_for_group?: number; remain_at_all_count_for_uin?: number }>(
       'get_group_at_all_remain', { group_id: groupId },
     ),
+    // 不钳制上限：clamp 到 10 是 tools.ts 的业务规则，门面只做转发。
+    sendLike: (userId, times) => call<ActionAck>('send_like', { user_id: userId, times: times ?? 1 }),
+    // 健康探针专用：短超时——探针本身就是"现在还能不能通"，卡 30 秒没有意义。
+    getStatus: () => call<{ online?: boolean; good?: boolean }>('get_status', {}, 5_000),
+  }
+}
+
+/** 好友/群邀请审批、单向好友、链接安检。 */
+function socialRequestActions(call: Call): SocialRequestSlice {
+  return {
+    // SnowLuma 的 set_friend_add_request 只认 flag/approve；remark 会被忽略（NapCat 可能用）。
     setFriendAddRequest: (flag, approve, remark) => call<ActionAck>(
       'set_friend_add_request', { flag, approve, ...(remark === undefined ? {} : { remark }) },
     ),
     setGroupAddRequest: (flag, approve, reason) => call<ActionAck>(
       'set_group_add_request', { flag, approve, ...(reason === undefined ? {} : { reason }) },
     ),
-    getUnidirectionalFriendList: () => call<{ list?: Array<{ user_id?: number; nickname?: string; source?: string }> }>(
-      'get_unidirectional_friend_list', {},
-    ),
+    getUnidirectionalFriendList: async () => {
+      const raw = await call<unknown>('get_unidirectional_friend_list', {})
+      const list = Array.isArray(raw)
+        ? raw
+        : (typeof raw === 'object' && raw !== null && Array.isArray((raw as { list?: unknown }).list)
+          ? (raw as { list: unknown[] }).list
+          : [])
+      return { list: list.map(normalizeUnidirectionalEntry) }
+    },
     checkUrlSafely: (url) => call<{ level?: number | string; message?: string }>('check_url_safely', { url }),
-    // 不钳制上限：clamp 到 10 是 tools.ts 的业务规则，门面只做转发。
-    sendLike: (userId, times) => call<ActionAck>('send_like', { user_id: userId, times: times ?? 1 }),
-    // 健康探针专用：短超时——探针本身就是"现在还能不能通"，卡 30 秒没有意义。
-    getStatus: () => call<{ online?: boolean; good?: boolean }>('get_status', {}, 5_000),
+  }
+}
+
+function messageActions(call: Call): MessageSlice {
+  return {
+    ...basicMessageActions(call),
+    ...customFaceActions(call),
+    ...presenceActions(call),
+    ...socialRequestActions(call),
   }
 }
 
@@ -157,60 +235,6 @@ function groupActions(call: Call): GroupSlice {
     setEssence: (messageId) => call<ActionAck>('set_essence_msg', { message_id: messageId }),
     deleteEssence: (messageId) => call<ActionAck>('delete_essence_msg', { message_id: messageId }),
     getEssenceList: (groupId) => call<EssenceEntry[]>('get_essence_msg_list', { group_id: groupId }),
-  }
-}
-
-/**
- * 群文件与私聊文件。
- *
- * 这一组是**最容易写错的一组**：`folder_id` 不叫 `folder`、建文件夹的键是
- * `folder_name`、移动/重命名要带"当前目录"、好几个 id 线上传的是字符串。
- * 下面每一行都是照线上既有调用抄的，`test/qq-api.test.ts` 逐条钉住。
- */
-function fileActions(call: Call): FileSlice {
-  return {
-    getGroupRootFiles: (groupId) =>
-      call<{ files?: FileEntry[]; folders?: FileEntry[] }>('get_group_root_files', { group_id: groupId }),
-    getGroupFilesByFolder: (groupId, folderId) =>
-      call<{ files?: FileEntry[]; folders?: FileEntry[] }>(
-        'get_group_files_by_folder', { group_id: groupId, folder_id: folderId },
-      ),
-    getGroupFileUrl: (groupId, fileId, busid) => call<FileUrl>(
-      'get_group_file_url', { group_id: groupId, file_id: fileId, ...(busid === undefined ? {} : { busid }) },
-    ),
-    uploadGroupFile: (groupId, file, name, folderId) => call<ActionAck>(
-      'upload_group_file',
-      { group_id: groupId, file, name, ...(folderId === undefined ? {} : { folder_id: folderId }) },
-      120_000,
-    ),
-    createGroupFileFolder: (groupId, folderName, parentId) => call<ActionAck>(
-      'create_group_file_folder',
-      { group_id: groupId, folder_name: folderName, parent_id: parentId ?? '/' },
-    ),
-    moveGroupFile: (groupId, fileId, currentParentDirectory, targetParentDirectory) => call<ActionAck>(
-      'move_group_file',
-      {
-        group_id: String(groupId),
-        file_id: String(fileId),
-        current_parent_directory: currentParentDirectory,
-        target_parent_directory: targetParentDirectory,
-      },
-    ),
-    renameGroupFile: (groupId, fileId, currentParentDirectory, newName) => call<ActionAck>(
-      'rename_group_file',
-      {
-        group_id: String(groupId),
-        file_id: String(fileId),
-        current_parent_directory: currentParentDirectory,
-        new_name: newName,
-      },
-    ),
-    deleteGroupFile: (groupId, fileId) =>
-      call<ActionAck>('delete_group_file', { group_id: groupId, file_id: String(fileId) }),
-
-    getPrivateFileUrl: (fileId) => call<FileUrl>('get_private_file_url', { file_id: String(fileId) }),
-    uploadPrivateFile: (userId, file, name) =>
-      call<ActionAck>('upload_private_file', { user_id: userId, file, name }, 120_000),
   }
 }
 
@@ -267,6 +291,25 @@ function interactionActions(call: Call): InteractionSlice {
   }
 }
 
+/** 单向好友条目：SnowLuma 直接把 OIDB 的 `rpt_block_list` 数组透出，字段名可能是 uin/uid/uint64_uin。 */
+function normalizeUnidirectionalEntry(item: unknown): { user_id?: number; nickname?: string; source?: string } {
+  if (typeof item === 'number' || typeof item === 'string') {
+    const id = Number(item)
+    return Number.isFinite(id) && id > 0 ? { user_id: id } : {}
+  }
+  if (typeof item !== 'object' || item === null) return {}
+  const o = item as Record<string, unknown>
+  const rawId = o.user_id ?? o.uin ?? o.uid ?? o.uint64_uin ?? o.userId
+  const id = Number(rawId)
+  const nickname = typeof o.nickname === 'string' ? o.nickname : typeof o.name === 'string' ? o.name : undefined
+  const source = typeof o.source === 'string' ? o.source : undefined
+  return {
+    ...(Number.isFinite(id) && id > 0 ? { user_id: id } : {}),
+    ...(nickname === undefined ? {} : { nickname }),
+    ...(source === undefined ? {} : { source }),
+  }
+}
+
 export function createQQApi(client: OneBotClient): QQApi {
   const call: Call = (action, params = {}, timeoutMs) => client.call(action, params, timeoutMs) as never
   return {
@@ -275,5 +318,6 @@ export function createQQApi(client: OneBotClient): QQApi {
     ...fileActions(call),
     ...voiceActions(call),
     ...interactionActions(call),
+    invokeSnowlumaStream: (action, params) => client.callStream(action, params ?? {}, 120_000),
   }
 }

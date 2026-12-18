@@ -12,8 +12,10 @@
  */
 
 import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
 import * as path from 'node:path'
 import { registerSpecs, params, type ToolHost, type ToolSpec } from '../../adapters/dsh-host/tools.js'
+import { napcatFileArg } from '../../local-file.js'
 import type { QQApi } from '../../ports/platform.js'
 import type { SubHost, SubPlugin } from '../plugin-kit.js'
 
@@ -102,15 +104,85 @@ function reactTool(apiOf: () => QQApi | null, selfId: () => number): ToolSpec {
   }
 }
 
-/** `qq_custom_face` — A3：QQ 自定义表情列表 / 发送（本地表情文件直接发）。 */
+/** 只允许 emoji 目录内的文件名（防目录穿越）；绝对路径原样走闸门。 */
+function resolveEmojiFile(raw: string, emojiDir: string, registeredDir: string): string | null {
+  const resolved = path.isAbsolute(raw)
+    ? raw
+    : path.join(path.basename(raw).startsWith('stolen_') ? emojiDir : registeredDir, path.basename(raw))
+  if (!resolved.startsWith(emojiDir) && !resolved.startsWith(registeredDir)) return null
+  return resolved
+}
+
+async function customFaceList(api: QQApi): Promise<Record<string, unknown>> {
+  const got = await api.fetchCustomFace(60).catch(() => [])
+  const faces = Array.isArray(got) ? got : []
+  return {
+    count: faces.length,
+    faces: faces.slice(0, 30).map((face) => ({ id: face.emoji_id, md5: face.md5, desc: face.desc })),
+  }
+}
+
+async function customFaceAdd(
+  api: QQApi, file: string, emojiDir: string, registeredDir: string,
+): Promise<Record<string, unknown>> {
+  if (file === '') return { ok: false, note: 'add 需要 file（表情文件名）。' }
+  const resolved = resolveEmojiFile(file, emojiDir, registeredDir)
+  if (resolved === null) return { ok: false, note: '只允许发送 emoji 目录里的表情。' }
+  await fs.access(resolved)
+  const added = await api.addCustomFace(await napcatFileArg(resolved))
+  return { ok: true, added: path.basename(resolved), emojiId: added?.emoji_id }
+}
+
+async function customFaceRemove(api: QQApi, emojiId: string): Promise<Record<string, unknown>> {
+  if (emojiId === '') return { ok: false, note: 'remove 需要 emojiId。' }
+  await api.deleteCustomFace(emojiId)
+  return { ok: true, removed: emojiId }
+}
+
+async function customFaceSend(
+  api: QQApi, args: Record<string, unknown>, emojiDir: string, registeredDir: string,
+): Promise<Record<string, unknown>> {
+  const emojiId = String(args.emojiId ?? '').trim()
+  const target = Number(args.target)
+  const isGroup = args.isGroup !== false
+  if (!Number.isFinite(target) || target <= 0) return { ok: false, note: 'send 需要 target（群号或 QQ 号）。' }
+  if (emojiId !== '') {
+    await api.sendCustomFace(emojiId, isGroup, target)
+    return { ok: true, sent: emojiId }
+  }
+  const file = String(args.file ?? '').trim()
+  if (file === '') return { ok: false, note: 'send 需要 file（表情文件名）或 emojiId。' }
+  const resolved = resolveEmojiFile(file, emojiDir, registeredDir)
+  if (resolved === null) return { ok: false, note: '只允许发送 emoji 目录里的表情。' }
+  await fs.access(resolved)
+  const bytes = await fs.readFile(resolved)
+  const md5 = createHash('md5').update(bytes).digest('hex')
+  let sentId = md5
+  try {
+    // 已收藏的同一张图（MD5 命中）直接发，不必重复加入收藏。
+    await api.sendCustomFace(md5, isGroup, target)
+  } catch {
+    // SnowLuma 的 send_custom_face 只认已收藏表情：先 add_custom_face 再发。
+    const added = await api.addCustomFace(await napcatFileArg(resolved))
+    const id = typeof added?.emoji_id === 'string' ? added.emoji_id : ''
+    if (id === '') throw new Error('add_custom_face 没有返回 emoji_id')
+    sentId = id
+    await api.sendCustomFace(id, isGroup, target)
+  }
+  return { ok: true, sent: path.basename(resolved), emojiId: sentId }
+}
+
+/** `qq_custom_face` — A3：QQ 自定义表情列表 / 发送 / 添加 / 删除。 */
 function customFaceTool(apiOf: () => QQApi | null, emojiDir: () => string, registeredDir: () => string): ToolSpec {
   return {
     name: 'qq_custom_face',
-    description: 'QQ 自定义表情：action=list 列出账号里已有的；action=send 把一张本地表情图片'
-      + '（stolen/registered 目录的文件名，或绝对路径）当自定义表情发出去——比发普通图片更像"发表情"。',
+    description: 'QQ 自定义表情（收藏表情）：action=list 列出账号里已有的；action=send 发送一张本地表情'
+      + '（stolen/registered 目录的文件名，或绝对路径；没收藏过会先加入收藏再发）；action=add 只加入收藏；'
+      + 'action=remove 按 emojiId 从收藏里删除。',
     parameters: params({
-      action: { type: 'string', enum: ['list', 'send'], description: 'list / send' },
-      file: { type: 'string', description: 'send：表情文件名（emoji 目录里找，如 stolen_xxx.png）或绝对路径' },
+      action: { type: 'string', enum: ['list', 'send', 'add', 'remove'], description: 'list / send / add / remove' },
+      file: { type: 'string', description: 'send/add：表情文件名（emoji 目录里找，如 stolen_xxx.png）或绝对路径' },
+      emojiId: { type: 'string', description: 'send/remove：收藏表情的完整 emoji_id 或 32 位 MD5' },
       target: { type: 'number', description: 'send：发给谁（群号或 QQ 号）' },
       isGroup: { type: 'boolean', description: 'send：是否群聊（默认群聊）' },
     }, ['action']),
@@ -118,28 +190,11 @@ function customFaceTool(apiOf: () => QQApi | null, emojiDir: () => string, regis
       const api = apiOf()
       if (api === null) return { ok: false, note: '协议端未连接。' }
       const action = String(args.action ?? 'list')
-      if (action === 'list') {
-        const got = await api.fetchCustomFace(60).catch((error: unknown): { faces?: Array<{ emoji_id?: string; emoji_name?: string; url?: string }> } => {
-          return {}
-        })
-        const faces = got?.faces ?? []
-        return { count: faces.length, faces: faces.slice(0, 30).map((face) => ({ id: face.emoji_id, name: face.emoji_name })) }
-      }
-      const file = String(args.file ?? '').trim()
-      if (file === '') return { ok: false, note: 'send 需要 file（表情文件名）。' }
-      const target = Number(args.target)
-      const isGroup = args.isGroup !== false
-      if (!Number.isFinite(target) || target <= 0) return { ok: false, note: 'send 需要 target（群号或 QQ 号）。' }
-      // 安全解析：只允许 emoji 目录内的文件名（防目录穿越）；绝对路径原样走闸门。
-      const resolved = path.isAbsolute(file)
-        ? file
-        : path.join(/[\\/]stolen_/.test(file) ? emojiDir() : registeredDir(), path.basename(file))
-      if (!resolved.startsWith(emojiDir()) && !resolved.startsWith(registeredDir())) {
-        return { ok: false, note: '只允许发送 emoji 目录里的表情。' }
-      }
-      await fs.access(resolved)
-      await api.sendCustomFace(`file://${resolved}`, isGroup, target)
-      return { ok: true, sent: path.basename(resolved) }
+      if (action === 'list') return await customFaceList(api)
+      if (action === 'remove') return await customFaceRemove(api, String(args.emojiId ?? '').trim())
+      if (action === 'add') return await customFaceAdd(api, String(args.file ?? '').trim(), emojiDir(), registeredDir())
+      if (action !== 'send') return { ok: false, note: `不认识的 action：${action}` }
+      return await customFaceSend(api, args, emojiDir(), registeredDir())
     },
   }
 }

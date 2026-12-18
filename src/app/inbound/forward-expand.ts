@@ -21,15 +21,20 @@ export async function expandForwards(
       const body = await apiOf().getForwardMsg(id)
       for (const item of (body?.messages ?? []) as readonly ForwardMsgItem[]) {
         const who = item.sender?.card?.trim() || item.sender?.nickname || `QQ${item.sender?.user_id ?? '?'}`
-        const segments = Array.isArray(item.content) ? item.content : []
-        const text = segments
+        // SnowLuma 的 get_forward_msg 每项是 OneBot 消息事件（段在 message 里）；
+        // 旧形状/假件可能给 content。两者都认，避免卡片展开成空。
+        const segments = Array.isArray(item.message)
+          ? item.message
+          : Array.isArray(item.content) ? item.content : []
+        const fromSegments = segments
           .map((seg) => (typeof seg === 'object' && seg !== null && 'data' in seg
             ? ((seg as { data?: { text?: string } }).data?.text ?? '')
             : ''))
           .join(' ')
           .replace(/\s+/g, ' ')
           .trim()
-          .slice(0, 60)
+        const fallback = typeof item.raw_message === 'string' ? item.raw_message.trim() : ''
+        const text = (fromSegments || fallback).slice(0, 60)
         if (text !== '') lines.push(`${who}：${text}`)
       }
     } catch (error) {

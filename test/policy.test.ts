@@ -167,14 +167,31 @@ test('禁言单人：≤5 分钟 master/admin 放行；更长的收窄到 master
 })
 
 test('群文件写操作 → 仅 master；读操作不拦', () => {
-  const writes = ['qq_upload_group_file', 'qq_create_file_folder', 'qq_move_group_file', 'qq_rename_group_file', 'qq_delete_group_file']
+  const writes = [
+    'qq_upload_group_file', 'qq_create_file_folder', 'qq_move_group_file', 'qq_rename_group_file',
+    'qq_delete_group_file', 'qq_delete_file_folder', 'qq_rename_file_folder',
+  ]
   for (const tool of writes) {
     assert.equal(decideToolCall(facts('master', tool)).kind, 'allow')
     assert.deepEqual(decideToolCall(facts('admin', tool)), { kind: 'deny', reasonKey: POLICY_REASONS.groupFile })
     assert.equal(decideToolCall(facts('member', tool)).kind, 'deny')
   }
-  for (const tool of ['qq_list_group_files', 'qq_download_group_file', 'qq_get_file_url']) {
+  for (const tool of ['qq_list_group_files', 'qq_get_group_file_info', 'qq_download_group_file', 'qq_get_file_url']) {
     assert.equal(decideToolCall(facts('member', tool)).kind, 'allow')
+  }
+})
+
+test('SnowLuma 全量控制入口：仅 master；只读入口不拦', () => {
+  assert.equal(decideToolCall(facts('master', 'qq_snowluma_admin', { action: 'call' })).kind, 'allow')
+  for (const trust of ['admin', 'member', 'system'] as const) {
+    assert.deepEqual(
+      decideToolCall(facts(trust, 'qq_snowluma_admin', { action: 'call' })),
+      { kind: 'deny', reasonKey: POLICY_REASONS.snowlumaAdmin },
+    )
+  }
+  assert.equal(guardTemplateKey(POLICY_REASONS.snowlumaAdmin), 'guards/denied-snowluma')
+  for (const trust of ['master', 'admin', 'member', 'system'] as const) {
+    assert.equal(decideToolCall(facts(trust, 'qq_snowluma', { action: 'call' })).kind, 'allow')
   }
 })
 
@@ -216,7 +233,10 @@ test('6d 合并名：两级匹配已经写好（合并日只改这张表）', ()
   assert.equal(toolActionOf('qq_group_admin', { action: 'ban', duration: 300 }), 'group.ban')
   assert.equal(toolActionOf('qq_group_admin', { action: 'mute_flooder', seconds: 600 }), 'group.master-only')
   assert.equal(toolActionOf('qq_group_file', { action: 'delete' }), 'group-file.write')
+  assert.equal(toolActionOf('qq_group_file', { action: 'delete_folder' }), 'group-file.write')
+  assert.equal(toolActionOf('qq_group_file', { action: 'rename_folder' }), 'group-file.write')
   assert.equal(toolActionOf('qq_group_file', { action: 'list' }), null)
+  assert.equal(toolActionOf('qq_group_file', { action: 'info' }), null)
   assert.equal(toolActionOf('qq_affection', { action: 'book' }), 'affection')
   assert.equal(toolActionOf('qq_memory', { action: 'memorize' }), 'memory.write')
   assert.equal(toolActionOf('qq_memory', { action: 'recall' }), null)

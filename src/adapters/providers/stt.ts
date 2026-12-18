@@ -119,23 +119,35 @@ export async function transcribeVoiceMessage(
   const record = await api.getRecord(messageId, 'amr')
   let local = typeof record?.file === 'string' ? record.file : ''
   let bytes: Buffer | null = null
-  if (local !== '' && !local.startsWith('http')) {
+  // SnowLuma 指定 out_format 时会把转码结果放在 base64 里（file/url 仍是原语音地址）。
+  const b64 = typeof record?.base64 === 'string' ? record.base64 : ''
+  if (b64 !== '') {
+    bytes = Buffer.from(b64, 'base64')
+    const ext = typeof record?.out_format === 'string' && record.out_format !== '' ? record.out_format : 'amr'
+    local = path.join(tempDir, `voice_${messageId}.${ext}`)
+    await atomicWriteFile(local, bytes)
+  }
+  if (bytes === null && local !== '' && !local.startsWith('http')) {
     bytes = await fs.readFile(local).catch(() => null)
   }
   if (bytes === null) {
     const url = typeof record?.url === 'string' ? record.url : (local.startsWith('http') ? local : '')
     if (url === '') throw new Error('get_record returned no usable file')
-    // NapCat 给的语音地址，本机部署时就在 127.0.0.1 上。
+    // 协议端给的语音地址，本机部署时就在 127.0.0.1 上。
     const res = await systemHttp.request(url, { limit: MAX_VOICE_BYTES, allowPrivateHosts: true })
     if (!res.ok) throw new Error(`voice download HTTP ${res.status}`)
     bytes = Buffer.from(res.bytes)
-    local = path.join(tempDir, `voice_${messageId}`)
+    // SnowLuma 的 file_name 带扩展名（如 514c….amr）；用真实扩展名决定后续 silk 解码路径。
+    const name = typeof record?.file_name === 'string' ? record.file_name : ''
+    const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '.amr'
+    local = path.join(tempDir, `voice_${messageId}${ext}`)
     await atomicWriteFile(local, bytes)
   }
 
-  // NapCat hands us silk (or already-decoded audio); silk needs a decode to WAV.
+  // 已经是 WAV（服务端转码/兜底）就直接转写；否则按 silk/amr 解码成 WAV。
   let wavPath = local
-  if (local.endsWith('.silk') || local.endsWith('.slk') || local.endsWith('.amr')) {
+  const isWav = bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === 'RIFF'
+  if (!isWav) {
     const converted = await convertSilkToWav(local, tempDir)
     if (converted === null) throw new Error('silk decode failed')
     wavPath = converted.wavPath

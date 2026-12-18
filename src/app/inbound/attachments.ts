@@ -86,17 +86,28 @@ export async function fetchQuoted(
   }
 }
 
-/** 下载一张图：先按消息里的地址取（带闸门），失败再问 NapCat 要本机文件。 */
+/** 下载一张图：先按消息里的地址取（带闸门），失败再问协议端要地址或本机文件。 */
 async function downloadImage(deps: AttachmentDeps, url: string): Promise<Uint8Array | null> {
   if (url !== '') {
     // 消息里的图片地址 = 别人给的地址。
     const res = await deps.http.request(url, { limit: MAX_INBOUND_FILE_BYTES }).catch(() => null)
     if (res !== null && res.ok) return new Uint8Array(res.bytes)
   }
-  // 兜底：让 NapCat 给出本机路径（同一台机器）。
+  // 兜底：SnowLuma 的 get_image 返回 URL（file 与 url 同值）；NapCat 可能给本机路径。
   try {
     const data = await deps.api.getImage(url)
-    if (typeof data?.file === 'string') return await deps.blobs.readLocal(data.file)
+    const local = typeof data?.file === 'string' ? data.file : ''
+    if (local !== '' && !/^https?:\/\//i.test(local)) {
+      const bytes = await deps.blobs.readLocal(local)
+      if (bytes !== null) return bytes
+    }
+    const remote = typeof data?.url === 'string' && data.url !== ''
+      ? data.url
+      : /^https?:\/\//i.test(local) ? local : ''
+    if (remote !== '') {
+      const res = await deps.http.request(remote, { limit: MAX_INBOUND_FILE_BYTES }).catch(() => null)
+      if (res !== null && res.ok) return new Uint8Array(res.bytes)
+    }
   } catch {
     // fall through
   }

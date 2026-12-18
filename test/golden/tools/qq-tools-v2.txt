@@ -183,7 +183,7 @@
 }
 {
   "name": "qq_group_file",
-  "description": "群文件管理：列出（list）、上传（upload）、下载到工作区（download）、新建文件夹（mkdir）、移动（move）、重命名（rename）、删除（delete）。写操作（上传/建夹/移动/改名/删除）只有主人的回合能执行。\n动作（方括号是平台，括号里是必填字段）：list（groupId）｜upload（groupId、file）｜download（groupId、fileId）｜mkdir（groupId、folderName）｜move（groupId、fileId、currentParentDirectory、targetParentDirectory）｜rename（groupId、fileId、currentParentDirectory、newName）｜delete（groupId、fileId）",
+  "description": "群文件管理：列出（list，可按日期/上传者过滤与分页）、容量信息（info）、上传（upload）、下载到工作区（download）、新建文件夹（mkdir）、移动（move）、重命名（rename）、删除文件（delete）、删除文件夹（delete_folder）、重命名文件夹（rename_folder）。写操作（上传/建夹/移动/改名/删除/删文件夹/改文件夹名）只有主人的回合能执行。\n动作（方括号是平台，括号里是必填字段）：list（groupId）｜info（groupId）｜upload（groupId、file）｜download（groupId、fileId）｜mkdir（groupId、folderName）｜move（groupId、fileId、currentParentDirectory、targetParentDirectory）｜rename（groupId、fileId、currentParentDirectory、newName）｜delete（groupId、fileId）｜delete_folder（groupId、folderId）｜rename_folder（groupId、folderId、newName）",
   "parameters": {
     "type": "object",
     "properties": {
@@ -191,14 +191,17 @@
         "type": "string",
         "enum": [
           "list",
+          "info",
           "upload",
           "download",
           "mkdir",
           "move",
           "rename",
-          "delete"
+          "delete",
+          "delete_folder",
+          "rename_folder"
         ],
-        "description": "要做的动作：list / upload / download / mkdir / move / rename / delete"
+        "description": "要做的动作：list / info / upload / download / mkdir / move / rename / delete / delete_folder / rename_folder"
       },
       "groupId": {
         "type": "number",
@@ -207,6 +210,26 @@
       "folderId": {
         "type": "string",
         "description": "文件夹ID，不填=根目录"
+      },
+      "sinceDate": {
+        "type": "string",
+        "description": "起始日期 YYYY-MM-DD（含）"
+      },
+      "untilDate": {
+        "type": "string",
+        "description": "结束日期 YYYY-MM-DD（含）"
+      },
+      "senderId": {
+        "type": "number",
+        "description": "按发送者QQ号过滤"
+      },
+      "limit": {
+        "type": "number",
+        "description": "返回条数"
+      },
+      "offset": {
+        "type": "number",
+        "description": "跳过前面多少条（分页用，默认 0）"
       },
       "file": {
         "type": "string",

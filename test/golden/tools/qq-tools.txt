@@ -491,7 +491,7 @@
 }
 {
   "name": "qq_list_group_files",
-  "description": "列出群文件系统（文件、文件夹、大小、上传者），用于整理群文件。",
+  "description": "列出群文件系统（文件、文件夹、大小、上传者），用于整理群文件。列表很大时用 sinceDate/untilDate/senderId 过滤，或用 limit/offset 分页。",
   "parameters": {
     "type": "object",
     "properties": {
@@ -501,6 +501,41 @@
       "folderId": {
         "type": "string",
         "description": "文件夹ID，不填=根目录"
+      },
+      "sinceDate": {
+        "type": "string",
+        "description": "起始上传日期 YYYY-MM-DD（含，北京时间）"
+      },
+      "untilDate": {
+        "type": "string",
+        "description": "结束上传日期 YYYY-MM-DD（含，北京时间）"
+      },
+      "senderId": {
+        "type": "number",
+        "description": "按上传者 QQ 号过滤"
+      },
+      "limit": {
+        "type": "number",
+        "description": "最多返回多少个文件（默认全部）"
+      },
+      "offset": {
+        "type": "number",
+        "description": "跳过前面多少个文件（分页用，默认 0）"
+      }
+    },
+    "required": [
+      "groupId"
+    ]
+  }
+}
+{
+  "name": "qq_get_group_file_info",
+  "description": "获取群文件系统信息：当前文件数/上限、已用空间/总空间（字节）。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "groupId": {
+        "type": "number"
       }
     },
     "required": [
@@ -659,6 +694,51 @@
     "required": [
       "groupId",
       "fileId"
+    ]
+  }
+}
+{
+  "name": "qq_delete_file_folder",
+  "description": "删除群文件夹。慎重使用。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "groupId": {
+        "type": "number"
+      },
+      "folderId": {
+        "type": "string",
+        "description": "文件夹ID（来自文件列表）"
+      }
+    },
+    "required": [
+      "groupId",
+      "folderId"
+    ]
+  }
+}
+{
+  "name": "qq_rename_file_folder",
+  "description": "重命名群文件夹。",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "groupId": {
+        "type": "number"
+      },
+      "folderId": {
+        "type": "string",
+        "description": "文件夹ID（来自文件列表）"
+      },
+      "newName": {
+        "type": "string",
+        "description": "新文件夹名"
+      }
+    },
+    "required": [
+      "groupId",
+      "folderId",
+      "newName"
     ]
   }
 }

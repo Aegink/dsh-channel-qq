@@ -15,6 +15,28 @@
 
 ## [Unreleased]
 
+### 新增（2026-12-18·SnowLuma 2.0.3 200 个原生动作全量接入）
+
+- **200/200 个 SnowLuma 声明式 action 全部接入**：新增 `qq_snowluma`（只读目录/描述/调用，
+  所有回合可用）与 `qq_snowluma_admin`（仅主人回合，可调用全部 action，含写操作、凭据、
+  空间、群管/群相册/文件等）。两个工具都从内置的 SnowLuma 2.0.3 动作目录读取 canonical
+  名、别名、类别、参数名/类型/必填/说明与返回信息；`action=list` 可按类别/关键字过滤分页，
+  `action=describe` 看完整参数，`action=call` 用 `name + params` 调用。写/敏感动作仍按
+  既有信任模型只允许主人回合调用（新增 `policy.snowluma.master-only`）。
+- **Stream API 多帧动作**：OneBot 客户端新增 `callStream` 收齐 `stream-action` 多帧，直到
+  `data.type=response/error` 终帧；`download_file_stream` / `download_file_image_stream` /
+  `download_file_record_stream` 自动拼接 `file_chunk` 并保存到工作区 `downloads/`，
+  `test_download_stream` 原样返回帧摘要；`upload_file_stream` 每调用单帧，走普通调用。
+- **同时修复已接入动作的 SnowLuma 2.0.3 适配**：群文件建夹（`name`）、移动
+  （`parent_directory`/`target_directory`）字段名；`set_group_reaction`（`code`/`is_set`）、
+  `set_diy_online_status`（`wording`/`face_type`）、收藏表情发送/详情
+  （`emoji_id`/`fetch_custom_face_detail` + 新增/删除/改备注/置顶）；`get_record` 先由
+  `get_msg` 解析 `record` 段的 `file`；合并转发展开读取 `message` 字段；单向好友数组形状
+  归一；补齐群文件容量信息、文件夹删除/重命名与列表过滤分页。
+- 测试：`test/snowluma-full.test.ts` 覆盖目录完整性（200 action/名称唯一/字段合法）、
+  全部 200 个动作经主人入口均可调用、只读入口拦截写/敏感动作、stream 多帧拼接落盘；
+  `npm run verify` 全绿（777 tests：776 pass / 1 skip）。
+
 ### 修复（2026-10-31·QQ 掉线没人知道）
 
 - **掉线 16 小时没人知道**：QQ 从 04:24 机器正常重启后卡在扫码页，插件只会一句接一句
